@@ -21,39 +21,31 @@ import {
   type RegistrationOcrFieldKey,
   type RegistrationOcrResult,
 } from "../../utils/grapeRegistrationOcr";
-import { getHarvestWorkflowStep } from "../../utils/grapeRegistrationOcrMapping";
+import {
+  getHarvestWorkflowStep,
+  splitGrowerNameParts,
+} from "../../utils/grapeRegistrationOcrMapping";
 import { formatOcrError } from "../../utils/ocrRuntime";
 import {
   createGrapeHarvestRecordBookPdf,
   type HarvestRecordBookFields,
 } from "../../utils/grapeHarvestRecordBook";
+import {
+  REGISTRATION_OCR_FIELD_KEYS,
+  readRegistrationOcrLang,
+  registrationOcrFieldLabel,
+  registrationOcrUi,
+  writeRegistrationOcrLang,
+  type RegistrationOcrLang,
+} from "../../utils/grapeRegistrationOcrI18n";
+import RegistrationOcrLangToggle from "./RegistrationOcrLangToggle";
 
 type Props = {
   onContinueToRegistration: () => void;
   onOpenCertificationTimeline?: () => void;
 };
 
-const FIELD_LABELS: Record<RegistrationOcrFieldKey, string> = {
-  fullName: "Full name of grape grower",
-  relativeName: "Father's / husband's name",
-  address: "Correspondence address",
-  mobile: "Mobile number",
-  plotLocation: "Farm / plot location",
-  gatNumber: "Survey / Gat number",
-  plotNumber: "Plot number",
-  village: "Village",
-  taluka: "Taluka",
-  district: "District",
-  state: "State",
-  pinCode: "PIN code",
-  variety: "Grape variety",
-  areaAcres: "Area under variety (acres)",
-  plotAge: "Plot age / planting details",
-  pruningCycles: "Number of pruning cycles",
-  irrigationDetails: "Irrigation and drainage details",
-};
-
-const FIELD_KEYS = Object.keys(FIELD_LABELS) as RegistrationOcrFieldKey[];
+const FIELD_KEYS = REGISTRATION_OCR_FIELD_KEYS;
 
 const EMPTY_RECORD_BOOK_FIELDS: HarvestRecordBookFields = {
   plannedHarvestDate: "",
@@ -122,6 +114,9 @@ const FarmerRegistrationOcr: React.FC<Props> = ({
   onOpenCertificationTimeline,
 }) => {
   const inputRef = useRef<HTMLInputElement>(null);
+  const [lang, setLang] = useState<RegistrationOcrLang>(() =>
+    readRegistrationOcrLang(),
+  );
   const [fields, setFields] = useState<RegistrationOcrResult | null>(null);
   const [registrationFirstName, setRegistrationFirstName] = useState("");
   const [registrationLastName, setRegistrationLastName] = useState("");
@@ -145,6 +140,13 @@ const FarmerRegistrationOcr: React.FC<Props> = ({
     },
     [recordBookUrl],
   );
+
+  const setOcrLang = (next: RegistrationOcrLang) => {
+    setLang(next);
+    writeRegistrationOcrLang(next);
+  };
+  const t = (key: Parameters<typeof registrationOcrUi>[0]) =>
+    registrationOcrUi(key, lang);
 
   if (
     !isGrapesOwnerHierarchyEligible(
@@ -178,12 +180,11 @@ const FarmerRegistrationOcr: React.FC<Props> = ({
         },
       );
       setFields(result);
-      const nameParts = result.fullName.value
-        .trim()
-        .split(/\s+/)
-        .filter(Boolean);
-      setRegistrationFirstName(nameParts.shift() ?? "");
-      setRegistrationLastName(nameParts.join(" "));
+      const { firstName: fn, lastName: ln } = splitGrowerNameParts(
+        result.fullName.value,
+      );
+      setRegistrationFirstName(fn);
+      setRegistrationLastName(ln);
       setNamePartsEdited(false);
       setShowReview(true);
     } catch (scanError) {
@@ -382,27 +383,27 @@ const FarmerRegistrationOcr: React.FC<Props> = ({
           >
             <header className="sticky top-0 z-10 flex items-start justify-between gap-4 border-b border-slate-200 bg-white px-4 py-4 sm:px-6">
               <div>
-                <div className="flex items-center gap-2 text-emerald-800">
+                <div className="flex flex-wrap items-center gap-2 text-emerald-800">
                   <FileText className="h-5 w-5" />
                   <span className="text-xs font-semibold uppercase tracking-wide">
-                    OCR review
+                    {t("reviewTitle")}
                   </span>
+                  <RegistrationOcrLangToggle lang={lang} onChange={setOcrLang} />
                 </div>
                 <h2
                   id="farmer-ocr-review-title"
                   className="mt-1 text-lg font-bold text-slate-900 sm:text-xl"
                 >
-                  Check the details read from your form
+                  {t("farmerReviewHeading")}
                 </h2>
                 <p className="mt-1 max-w-2xl break-all text-xs text-slate-500">
-                  {sourceName} · OCR ran in this browser; the document was not
-                  sent to a server.
+                  {sourceName} · {t("farmerReviewSub")}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setShowReview(false)}
-                aria-label="Close OCR review"
+                aria-label={t("close")}
                 className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
               >
                 <X className="h-5 w-5" />
@@ -434,26 +435,26 @@ const FarmerRegistrationOcr: React.FC<Props> = ({
                   return (
                     <label key={key} className="block min-w-0">
                       <span className="mb-1 flex items-center justify-between gap-2 text-sm font-medium text-slate-700">
-                        <span>{FIELD_LABELS[key]}</span>
+                        <span>{registrationOcrFieldLabel(key, lang)}</span>
                         {field.value.trim() ? (
                           <span
                             className={`text-xs ${needsReview ? "text-amber-700" : "text-emerald-700"}`}
                           >
                             {field.manual
-                              ? "Manually reviewed"
+                              ? t("manuallyReviewed")
                               : needsReview
-                                ? `Review · ${field.confidence}%`
-                                : `${field.confidence}% confidence`}
+                                ? `${t("reviewPct")} · ${field.confidence}%`
+                                : `${field.confidence}% ${t("confidence")}`}
                           </span>
                         ) : (
-                          <span className="text-xs text-amber-700">Not found</span>
+                          <span className="text-xs text-amber-700">{t("notFound")}</span>
                         )}
                       </span>
                       {isLongText ? (
                         <textarea
                           rows={2}
                           value={field.value}
-                          placeholder="Not found — enter manually if available"
+                          placeholder={t("placeholderManual")}
                           onChange={(event) => updateField(key, event.target.value)}
                           className={`w-full rounded-lg border px-3 py-2 text-sm text-slate-900 outline-none focus:ring-2 focus:ring-emerald-500/30 ${needsReview ? "border-amber-300 bg-amber-50/40" : "border-slate-300"
                             }`}
@@ -462,7 +463,7 @@ const FarmerRegistrationOcr: React.FC<Props> = ({
                         <input
                           type="text"
                           value={field.value}
-                          placeholder="Not found — enter manually if available"
+                          placeholder={t("placeholderManual")}
                           onChange={(event) => updateField(key, event.target.value)}
                           className={`w-full rounded-lg border px-3 py-2 text-sm text-slate-900 outline-none focus:ring-2 focus:ring-emerald-500/30 ${needsReview ? "border-amber-300 bg-amber-50/40" : "border-slate-300"
                             }`}
@@ -475,17 +476,15 @@ const FarmerRegistrationOcr: React.FC<Props> = ({
 
               <section className="rounded-xl border border-amber-200 bg-amber-50/70 p-3">
                 <h3 className="text-sm font-semibold text-amber-950">
-                  CropEye name fields — verify the suggested split
+                  {t("nameSplitTitle")}
                 </h3>
                 <p className="mt-1 text-xs text-amber-900">
-                  The document has one full-name field; CropEye asks for first
-                  and last names. Check this split and correct it before
-                  continuing.
+                  {t("nameSplitHint")}
                 </p>
                 <div className="mt-3 grid gap-3 sm:grid-cols-2">
                   <label className="block">
                     <span className="mb-1 block text-sm font-medium text-slate-700">
-                      First name
+                      {t("firstName")}
                     </span>
                     <input
                       value={registrationFirstName}
@@ -498,7 +497,7 @@ const FarmerRegistrationOcr: React.FC<Props> = ({
                   </label>
                   <label className="block">
                     <span className="mb-1 block text-sm font-medium text-slate-700">
-                      Last name
+                      {t("lastName")}
                     </span>
                     <input
                       value={registrationLastName}
@@ -512,24 +511,22 @@ const FarmerRegistrationOcr: React.FC<Props> = ({
                 </div>
                 <p className="mt-2 text-xs text-amber-900" role="status">
                   {namePartsEdited
-                    ? "Name split manually reviewed."
-                    : "Suggested from the full name; please verify."}
+                    ? t("nameSplitDone")
+                    : t("nameSplitSuggested")}
                 </p>
               </section>
 
               <section className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3">
                 <h3 className="text-sm font-semibold text-emerald-950">
-                  Has harvesting happened for this plot?
+                  {t("harvestQuestion")}
                 </h3>
                 <p className="mt-1 text-xs text-emerald-900">
-                  The registration form does not contain harvest status. Choose
-                  based on what you know; CropEye will not infer it from OCR or
-                  crop stage.
+                  {t("harvestHint")}
                 </p>
                 <div className="mt-3 flex flex-wrap gap-2">
                   {[
-                    { value: true, label: "Yes, harvested" },
-                    { value: false, label: "No, not harvested" },
+                    { value: true, label: t("harvestYes") },
+                    { value: false, label: t("harvestNo") },
                   ].map((option) => (
                     <button
                       key={option.label}

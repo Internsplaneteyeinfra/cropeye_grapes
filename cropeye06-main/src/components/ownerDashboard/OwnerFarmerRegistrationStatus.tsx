@@ -115,9 +115,11 @@ const OwnerFarmerRegistrationStatus: React.FC<Props> = ({
     },
     {
       id: "variety",
-      label: "Grape variety",
+      label: "Variety",
       ok: !!plot.variety,
-      detail: plot.variety || "Not entered at registration",
+      detail: plot.variety
+        ? [plot.variety, plot.varietySecondary].filter(Boolean).join(" · ")
+        : "Not reported",
       group: "registration",
     },
     {
@@ -209,7 +211,7 @@ const OwnerFarmerRegistrationStatus: React.FC<Props> = ({
             className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100"
             style={{ minHeight: 0 }}
           >
-            Open Review Registration
+            Open Profile
           </button>
         )}
       </div>

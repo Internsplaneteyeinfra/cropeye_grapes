@@ -16,6 +16,11 @@ import { DashboardNo } from "./Dashboardno";
 import TeamList from "./TeamList";
 import AddBooking from "./AddBooking";
 import HarvestDashboard from "../components/HarvestDashboard";
+import {
+  DashHero,
+  OD_CARD,
+  OD_THEME,
+} from "./ownerDashboard/ownerDashboardUi";
 
 interface ManagerHomeGridProps {
   onMenuClick: (menuTitle: string) => void;
@@ -169,9 +174,9 @@ const ManagerHomeGrid: React.FC<ManagerHomeGridProps> = ({
   }
 
   return (
-    <div className="flex flex-col gap-5 sm:gap-6">
-      <section className="overflow-hidden rounded-3xl bg-gradient-to-br from-emerald-800 via-emerald-700 to-teal-700 p-5 text-white shadow-lg sm:p-7">
-        <div className="flex items-start gap-3">
+    <div className={`${OD_THEME} flex flex-col gap-5 pb-6 sm:gap-6`}>
+      <DashHero className="p-5 sm:p-7">
+        <div className="relative z-10 flex items-start gap-3">
           <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white/15 ring-1 ring-white/20">
             <Grape className="h-5 w-5" />
           </span>
@@ -187,9 +192,9 @@ const ManagerHomeGrid: React.FC<ManagerHomeGridProps> = ({
             </p>
           </div>
         </div>
-      </section>
+      </DashHero>
 
-      <section className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm sm:p-5">
+      <section className={`${OD_CARD} p-4 sm:p-5`}>
         <div className="mb-4">
           <h2 className="text-base font-semibold text-slate-900 sm:text-lg">Manager tools</h2>
           <p className="mt-0.5 text-xs text-slate-500 sm:text-sm">
@@ -228,7 +233,7 @@ const ManagerHomeGrid: React.FC<ManagerHomeGridProps> = ({
                   onMenuClick(item.title);
                 }
               }}
-              className="group flex min-h-28 items-start gap-3 rounded-xl border border-slate-200 bg-white p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-emerald-300 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2"
+              className="group flex min-h-28 items-start gap-3 rounded-2xl border border-[rgba(15,80,50,0.08)] bg-[#f4faf6] p-4 text-left shadow-[0_10px_28px_rgba(15,80,50,0.05)] transition hover:-translate-y-0.5 hover:border-emerald-300 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2"
             >
               <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${item.tone}`}>
                 {item.icon}

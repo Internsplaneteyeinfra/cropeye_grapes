@@ -84,6 +84,40 @@ test("maps /grapes/summary keys and leaves missing fields unset", () => {
   assert.equal(metricsFromGrapesSummary(null).area, undefined);
 });
 
+test("maps live Railway /grapes/summary portfolio biomass + yield averages", () => {
+  const metrics = metricsFromGrapesSummary({
+    industry: "grapes",
+    total_plots: 44,
+    area: {
+      total_acres: 243.1,
+      average_acres: 5.52,
+      total_hectares: 98.38,
+    },
+    expected_yield: {
+      average: 53245.32,
+      total: 2342793.95,
+      unit: "kg",
+      plots_with_data: 44,
+    },
+    biomass: { average: 38.67, plots_with_data: 44 },
+    brix: { average: 13.87 },
+    cci: { average: 5.37 },
+    field_score: 72.57,
+    growth_stage_summary: { "Beginning Veraison": 28, "Fruit Set": 1 },
+    stress: { average_events_per_plot: 0.05 },
+  });
+  // kg/plot → T/acre using average_acres: (53245.32/1000)/5.52 ≈ 9.65
+  assert.equal(metrics.sugarYieldMean, 9.65);
+  assert.equal(metrics.actualYield, 9.65);
+  // T/ha → T/acre: 38.67 / 2.47105 ≈ 15.65
+  assert.equal(metrics.biomass, 15.65);
+  assert.equal(metrics.brix, 13.87);
+  assert.equal(metrics.fieldScore, 72.57);
+  assert.equal(metrics.cci, 5.37);
+  assert.equal(metrics.growthStage, "Beginning Veraison");
+  assert.equal(metrics.area, 243.1);
+});
+
 test("findPlotInFarmerProfile matches nested farm fastapi_plot_id", () => {
   const plot = findPlotInFarmerProfile(
     {

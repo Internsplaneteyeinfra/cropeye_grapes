@@ -10,6 +10,7 @@ import {
 } from "../utils/harvestStatusService";
 import { extractAgroStatsPlotRow } from "../utils/grapesEventsBundle";
 import { normalizeTeamConnectGrapesOfficers } from "../utils/teamConnectGrapes";
+import { pickGrapeVariety, varietyCandidatesFromRow } from "../utils/grapeVarieties";
 import {
   MapPin,
   ChevronDown,
@@ -93,13 +94,7 @@ function resolveFarmAreaAcres(farm: any, plot?: any): number {
 }
 
 function resolveVariety(farm: any): string {
-  const v =
-    farm?.grafted_variety ||
-    farm?.variety ||
-    farm?.crop_variety ||
-    farm?.crop_type?.variety ||
-    farm?.crop_type?.crop_variety;
-  return typeof v === "string" && v.trim() ? v.trim() : "Unknown";
+  return pickGrapeVariety(...varietyCandidatesFromRow(farm)) || "Unknown";
 }
 
 /** Prefer API distance fields (meters → km). Never use Math.random. */

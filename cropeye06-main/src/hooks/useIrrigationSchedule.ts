@@ -283,11 +283,25 @@ export function useIrrigationSchedule(syncToAppState = false) {
         if (!cancelled) {
           setRainfallMm(todayRainfall);
           setForecastRainfall(irrigationRainfallFromChartDays(chartDays));
-          setAppState((prev: any) => ({
-            ...prev,
-            weatherChartData: chartDays,
-            weatherSelectedDay: prev?.weatherSelectedDay ?? chartDays[0],
-          }));
+          setAppState((prev: any) => {
+            const prevDays = prev?.weatherChartData;
+            const sameLen =
+              Array.isArray(prevDays) &&
+              prevDays.length === chartDays.length &&
+              chartDays.length > 0;
+            if (
+              sameLen &&
+              prevDays[0] === chartDays[0] &&
+              prevDays[prevDays.length - 1] === chartDays[chartDays.length - 1]
+            ) {
+              return prev;
+            }
+            return {
+              ...prev,
+              weatherChartData: chartDays,
+              weatherSelectedDay: prev?.weatherSelectedDay ?? chartDays[0],
+            };
+          });
         }
       } catch (err: unknown) {
         if (!cancelled) {
@@ -319,7 +333,7 @@ export function useIrrigationSchedule(syncToAppState = false) {
 
     if (firstFarm) {
       const firstIrrigation = firstFarm.irrigations?.[0];
-      setPlotConfig({
+      const nextConfig: IrrigationPlotConfig = {
         irrigationTypeCode: firstIrrigation?.irrigation_type_code || "flood",
         irrigationType: firstIrrigation?.irrigation_type_code === "drip" ? "Drip" : "Flood",
         motorHp: firstIrrigation?.motor_horsepower ?? null,
@@ -329,6 +343,21 @@ export function useIrrigationSchedule(syncToAppState = false) {
         spacingB: firstFarm?.spacing_b ?? 0,
         pipeWidthInches: firstIrrigation?.pipe_width_inches ?? null,
         distanceMotorToPlot: firstIrrigation?.distance_motor_to_plot_m ?? null,
+      };
+      setPlotConfig((prev) => {
+        if (
+          prev.irrigationTypeCode === nextConfig.irrigationTypeCode &&
+          prev.motorHp === nextConfig.motorHp &&
+          prev.flowRateLph === nextConfig.flowRateLph &&
+          prev.emittersCount === nextConfig.emittersCount &&
+          prev.spacingA === nextConfig.spacingA &&
+          prev.spacingB === nextConfig.spacingB &&
+          prev.pipeWidthInches === nextConfig.pipeWidthInches &&
+          prev.distanceMotorToPlot === nextConfig.distanceMotorToPlot
+        ) {
+          return prev;
+        }
+        return nextConfig;
       });
     }
 
@@ -467,7 +496,24 @@ export function useIrrigationSchedule(syncToAppState = false) {
 
   useEffect(() => {
     if (!syncToAppState || schedule.length === 0) return;
-    setAppState((prev: any) => ({ ...prev, irrigationScheduleData: schedule }));
+    setAppState((prev: any) => {
+      const prevSched = Array.isArray(prev.irrigationScheduleData)
+        ? prev.irrigationScheduleData
+        : [];
+      if (
+        prevSched.length === schedule.length &&
+        prevSched.length > 0 &&
+        String(prevSched[0]?.isoDate || "") === String(schedule[0]?.isoDate || "") &&
+        String(prevSched[prevSched.length - 1]?.isoDate || "") ===
+          String(schedule[schedule.length - 1]?.isoDate || "") &&
+        Number(prevSched[0]?.waterRequired) === Number(schedule[0]?.waterRequired) &&
+        Number(prevSched[prevSched.length - 1]?.waterRequired) ===
+          Number(schedule[schedule.length - 1]?.waterRequired)
+      ) {
+        return prev;
+      }
+      return { ...prev, irrigationScheduleData: schedule };
+    });
   }, [schedule, setAppState, syncToAppState]);
 
   return {

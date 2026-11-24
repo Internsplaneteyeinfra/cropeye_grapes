@@ -76,7 +76,9 @@ const OwnerAlertsPanel: React.FC<Props> = ({ plotLabel, scopeLabel, plotAlerts, 
       <SectionHeader
         icon={<BellRing className="h-5 w-5" />}
         title="Alerts & detection"
-        subtitle={`Detected automatically from satellite indices, soil moisture, pest risk and yield data${plotLabel ? ` for ${plotLabel}` : ""}.`}
+        subtitle={`Detected automatically from pest risk, harvest and yield data${
+          plotLabel ? ` for ${plotLabel}` : " for all plots"
+        }.`}
         action={
           <div className="flex flex-wrap gap-1.5 text-xs">
             <button
@@ -102,44 +104,58 @@ const OwnerAlertsPanel: React.FC<Props> = ({ plotLabel, scopeLabel, plotAlerts, 
         }
       />
 
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
-        <div className="lg:col-span-2">
+      <div className="grid grid-cols-1 items-stretch gap-5 lg:grid-cols-5">
+        <div className="flex min-h-[420px] flex-col lg:col-span-3">
           <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
-            Plot · {plotLabel ?? "no plot selected"}
+            {plotLabel ? `Plot · ${plotLabel}` : `All plots · ${scopeLabel}`}
           </p>
-          {!plotLabel ? (
-            <EmptyState message="Select a plot to run detection." />
-          ) : shown.length === 0 ? (
+          {shown.length === 0 ? (
             <EmptyState
               loading={loading}
-              message={loading ? "Analysing plot data…" : filter === "all" ? "No issues detected for this plot." : "No alerts at this level."}
+              message={
+                loading
+                  ? plotLabel
+                    ? "Analysing plot data…"
+                    : "Analysing all plots in this selection…"
+                  : filter === "all"
+                    ? plotLabel
+                      ? "No issues detected for this plot."
+                      : "No issues detected across these plots yet."
+                    : "No alerts at this level."
+              }
             />
           ) : (
-            <ul className="max-h-[420px] space-y-2 overflow-y-auto pr-1">
+            <ul className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
               {shown.map((a) => (
                 <AlertRow key={a.id} alert={a} />
               ))}
-              {loading && <li className="text-xs text-slate-400">Still loading more data…</li>}
+              {loading && (
+                <li className="text-xs text-slate-400">
+                  Still loading satellite / soil readings for more plots…
+                </li>
+              )}
             </ul>
           )}
         </div>
-        <div className="flex h-full flex-col gap-4">
+        <div className="flex min-h-[420px] flex-col gap-3 lg:col-span-2">
           <div>
-            <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Across {scopeLabel}</p>
+            <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
+              Across {scopeLabel}
+            </p>
             {scopeAlerts.length === 0 ? (
-              <p className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/60 px-3 py-2 text-xs text-emerald-800">
+              <p className="flex items-center gap-2 rounded-xl border border-emerald-200/80 bg-emerald-50/70 px-3 py-2.5 text-xs font-medium text-emerald-800 shadow-sm">
                 <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-                No portfolio-wide alerts.
+                No portfolio-wide alerts — selection looks stable.
               </p>
             ) : (
-              <ul className="space-y-2">
+              <ul className="max-h-40 space-y-2 overflow-y-auto">
                 {scopeAlerts.map((a) => (
                   <AlertRow key={a.id} alert={a} />
                 ))}
               </ul>
             )}
           </div>
-          {aside}
+          <div className="min-h-0 flex-1">{aside}</div>
         </div>
       </div>
       {asideWide && <div className="mt-5 w-full">{asideWide}</div>}

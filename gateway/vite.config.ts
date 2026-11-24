@@ -29,11 +29,29 @@ export default defineConfig(({ mode }) => ({
     strictPort: true,
     allowedHosts: [
       "localhost",
-      ".ngrok-free.dev",
-      ".ngrok.io",
-      ".ngrok.app",
+
     ],
     proxy: {
+      // Canopy vigour portfolio average → live Railway admin (not ngrok).
+      "/api/canopy-vigour-average": {
+        target: "https://cropeye-grapes-admin-production.up.railway.app",
+        changeOrigin: true,
+        timeout: 120_000,
+        proxyTimeout: 120_000,
+        rewrite: () => "/grapes/canopy-vigour/average",
+        configure: (proxy) => {
+          proxy.on("proxyReq", (proxyReq) => {
+            proxyReq.setHeader("Accept", "application/json");
+            proxyReq.setHeader(
+              "Origin",
+              "https://cropeye-grapes-admin-production.up.railway.app",
+            );
+          });
+          proxy.on("proxyRes", (proxyRes) => {
+            proxyRes.headers["Access-Control-Allow-Origin"] = "*";
+          });
+        },
+      },
       // One ngrok tunnel → gateway, then grapes/sugarcane Vite apps.
       "/grapes": grapesDev,
       "/sugarcan": sugarcaneDev,

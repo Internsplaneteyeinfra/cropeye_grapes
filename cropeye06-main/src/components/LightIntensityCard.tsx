@@ -1,37 +1,55 @@
 import React from "react";
 import { Loader2, Sun } from "lucide-react";
 import { useLightIntensity } from "../hooks/useLightIntensity";
+import { getIndustryDashTheme } from "../utils/industryDashTheme";
 
 /** Dashboard metric card: current sunlight on the selected plot. */
-const LightIntensityCard: React.FC<{ location: [number, number] | null }> = ({ location }) => {
+const LightIntensityCard: React.FC<{
+  location: [number, number] | null;
+  industry?: string | null;
+}> = ({ location, industry }) => {
   const { loading, irradiance, sunshineHours } = useLightIntensity(location);
+  const theme = getIndustryDashTheme(industry);
 
   return (
     <div
-      className="bg-[#f8f9fa] rounded-xl shadow-md p-4 hover:shadow-lg transition-all duration-300"
-      style={{ boxShadow: "0 2px 8px rgba(0,0,0,0.08)" }}
+      className={`group relative ${theme.tile} ${theme.ring} flex min-h-[120px] min-w-0 flex-col justify-between overflow-hidden px-3.5 py-3.5 transition-all duration-300 hover:-translate-y-0.5 hover:shadow-[0_14px_36px_rgba(15,40,30,0.11)] sm:px-4 sm:py-4`}
     >
-      <div className="flex items-center justify-between mb-2">
-        <Sun className="w-7 h-7 text-amber-500" />
-        <div className="text-right">
-          <div className="text-2xl font-bold" style={{ color: "#212121" }}>
+      <span
+        className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-amber-400 via-orange-400 to-amber-300 opacity-80"
+        aria-hidden
+      />
+      <span
+        className="pointer-events-none absolute -bottom-6 -right-4 h-20 w-20 rounded-full bg-amber-400/20 blur-xl transition-transform duration-500 group-hover:scale-110"
+        aria-hidden
+      />
+      <div className="relative z-[1] flex items-start justify-between gap-2">
+        <p className="truncate text-[11px] font-semibold uppercase tracking-[0.07em] text-slate-500">
+          Light Intensity
+        </p>
+        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-amber-100 to-orange-200/80 text-amber-700 shadow-sm transition-transform duration-300 group-hover:scale-105">
+          <Sun className="h-4 w-4" />
+        </span>
+      </div>
+      <div className="relative z-[1] mt-3">
+        <div className="flex items-baseline gap-1.5">
+          <span className="text-xl font-bold tabular-nums tracking-tight text-slate-900 sm:text-2xl">
             {loading ? (
-              <Loader2 className="w-5 h-5 animate-spin" />
+              <Loader2 className="h-5 w-5 animate-spin text-slate-400" />
             ) : irradiance != null ? (
               Math.round(irradiance)
             ) : (
-              "-"
+              "—"
             )}
-          </div>
-          <div className="text-sm font-semibold text-amber-500">W/m²</div>
+          </span>
+          <span className="text-sm font-semibold text-amber-600">W/m²</span>
         </div>
+        {!loading && sunshineHours != null && (
+          <p className="mt-1 text-[11px] font-medium text-amber-700/90">
+            {sunshineHours.toFixed(1)} h sunshine today
+          </p>
+        )}
       </div>
-      <p className="text-xs font-medium mt-2" style={{ color: "#616161" }}>
-        Light Intensity
-      </p>
-      {!loading && sunshineHours != null && (
-        <p className="text-[11px] text-gray-500">{sunshineHours.toFixed(1)} h sunshine today</p>
-      )}
     </div>
   );
 };

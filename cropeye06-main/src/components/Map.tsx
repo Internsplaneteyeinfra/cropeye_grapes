@@ -229,6 +229,14 @@ const FitPlotToCenter: React.FC<{
 
     if (!latlngs.length) return;
 
+    // Signature so identical rings (new array identity) don't re-fit / wipe tiles.
+    const sig = `${fitKey || ""}:${latlngs.length}:${latlngs[0][0].toFixed(5)},${latlngs[0][1].toFixed(5)}:${latlngs[latlngs.length - 1][0].toFixed(5)},${latlngs[latlngs.length - 1][1].toFixed(5)}`;
+    const lastSig = (map as any).__cropeyeFitSig as string | undefined;
+    const shouldFit = lastSig !== sig;
+    if (shouldFit) {
+      (map as any).__cropeyeFitSig = sig;
+    }
+
     const applyFit = () => {
       map.invalidateSize({ pan: false });
       if (latlngs.length === 1) {
@@ -243,23 +251,39 @@ const FitPlotToCenter: React.FC<{
       });
     };
 
-    applyFit();
-    const timers = [100, 350, 700, 1200].map((ms) =>
-      window.setTimeout(applyFit, ms)
-    );
+    let settleTimer: number | null = null;
+    if (shouldFit) {
+      applyFit();
+      // One delayed pass for layout settle after plot change only.
+      settleTimer = window.setTimeout(applyFit, 200);
+    }
 
+    // On container resize, only invalidateSize when WIDTH changes.
+    // Month tab grows the soil card BELOW the map (height-only) — invalidating
+    // then made Growth tiles flash / flicker without any real map size change.
     const container = map.getContainer();
     let resizeObserver: ResizeObserver | null = null;
+    let resizeDebounce: number | null = null;
     if (typeof ResizeObserver !== "undefined") {
       const observeTarget = container?.parentElement ?? container;
       if (observeTarget) {
-        resizeObserver = new ResizeObserver(() => applyFit());
+        let lastWidth = observeTarget.clientWidth;
+        resizeObserver = new ResizeObserver(() => {
+          const nextWidth = observeTarget.clientWidth;
+          if (Math.abs(nextWidth - lastWidth) < 2) return;
+          lastWidth = nextWidth;
+          if (resizeDebounce != null) window.clearTimeout(resizeDebounce);
+          resizeDebounce = window.setTimeout(() => {
+            map.invalidateSize({ pan: false });
+          }, 200);
+        });
         resizeObserver.observe(observeTarget);
       }
     }
 
     return () => {
-      timers.forEach((id) => window.clearTimeout(id));
+      if (settleTimer != null) window.clearTimeout(settleTimer);
+      if (resizeDebounce != null) window.clearTimeout(resizeDebounce);
       resizeObserver?.disconnect();
     };
   }, [coordinates, map, fitKey]);
@@ -297,24 +321,20 @@ const CustomTileLayer: React.FC<{
   url: string;
   opacity?: number;
   tileKey?: string;
-}> = ({ url, opacity = 0.7, tileKey }) => {
-  // console.log('CustomTileLayer URL:', url);
+}> = ({ url, opacity = 0.7 }) => {
+  if (!url) return null;
 
-  if (!url) {
-    // console.log('No URL provided to CustomTileLayer');
-    return null;
-  }
-
+  // No React key on TileLayer — remounting wiped tiles on Month-tab layout
+  // shifts. react-leaflet updates the URL in place when `url` changes.
   return (
     <TileLayer
-      key={tileKey}
       url={url}
       opacity={opacity}
       maxZoom={22}
       minZoom={10}
       tileSize={256}
       eventHandlers={{
-        tileerror: (e: any) => console.error('Tile loading error:', e),
+        tileerror: (e: any) => console.error("Tile loading error:", e),
       }}
     />
   );
@@ -349,14 +369,26 @@ const Map: React.FC<MapProps> = ({
   onPlotChange,
 }) => {
   const { profile, loading: profileLoading, error: profileError, refreshMyProfile } = useFarmerProfile();
-  const { appState, selectedPlotName: contextSelectedPlotName, setSelectedPlotName: setContextSelectedPlotName, selectedAnalysisDate, setSelectedAnalysisDate, getApiData, hasApiData, setApiData } = useAppContext();
+  const {
+    appState,
+    selectedPlotName: contextSelectedPlotName,
+    setSelectedPlotName: setContextSelectedPlotName,
+    selectedAnalysisDate,
+    setSelectedAnalysisDate,
+    getApiData,
+    hasApiData,
+    setApiData,
+  } = useAppContext();
   const mapWrapperRef = useRef<HTMLDivElement>(null);
 
-  // Get pH value from soil data if available
-  const phValue = appState?.soilData?.ph || appState?.soilData?.phh2o || null;
-  const phStatistics = appState?.soilData?.phh2o_0_5cm_mean ? {
-    phh2o_0_5cm_mean_mean: appState.soilData.phh2o_0_5cm_mean
-  } : undefined;
+  // Snapshot only the soil fields we need so waterRemainSeries churn doesn't
+  // rebuild derived objects used by SoilAnalysis on every context tick.
+  const soilData = appState?.soilData;
+  const phValue = soilData?.ph || soilData?.phh2o || null;
+  const phStatistics = useMemo(() => {
+    if (!soilData?.phh2o_0_5cm_mean) return undefined;
+    return { phh2o_0_5cm_mean_mean: soilData.phh2o_0_5cm_mean };
+  }, [soilData?.phh2o_0_5cm_mean]);
 
   // Declare state variables first
   const [plotData, setPlotData] = useState<any>(null);
@@ -397,13 +429,14 @@ const Map: React.FC<MapProps> = ({
   const [mapLayersUnlocked, setMapLayersUnlocked] = useState(false);
   const fieldScoreRequestPlotRef = useRef<string | null>(null);
   const fieldScoreSectionRef = useRef<HTMLDivElement | null>(null);
+  /** Prevents profile-identity churn from re-bootstrapping the same plot (main flicker source). */
+  const bootstrappedPlotRef = useRef<string | null>(null);
 
   // const [hoveredPlotInfo, setHoveredPlotInfo] = useState<any>(null);
   // const hoverTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   // Track which data has been loaded to prevent re-fetching on navigation
   const dataLoadedRef = useRef<{ [key: string]: boolean }>({});
   const [selectedLegendClass, setSelectedLegendClass] = useState<string | null>(null);
-  const [layerChangeKey, setLayerChangeKey] = useState(0);
   const [pixelTooltip, setPixelTooltip] = useState<{layers: Array<{layer: string, label: string, description: string, percentage: number}>, x: number, y: number} | null>(null);
 
   // Date navigation state (similar to Streamlit logic)
@@ -452,12 +485,16 @@ const Map: React.FC<MapProps> = ({
   }, [cropStatus]);
 
   // Use FarmerDashboard stage as the primary source of truth when available.
-  // This ensures Brix overlay flips to 0.0 immediately after the farmer UI marks a plot as harvested.
-  const farmerDashboardStage = useMemo(() => {
-    if (!plotNameForStatus) return null;
-    const dash = getApiData("farmerDashboard", plotNameForStatus);
-    return dash?.growthStage ?? dash?.cropStatus ?? null;
-  }, [plotNameForStatus, getApiData]);
+  // Read each render (getApiData is ref-backed/stable) so stage updates when preload
+  // writes farmerDashboardData without needing getApiData in memo deps.
+  const farmerDashboardPayload =
+    plotNameForStatus
+      ? appState?.apiData?.farmerDashboardData?.[plotNameForStatus]
+      : null;
+  const farmerDashboardStage =
+    farmerDashboardPayload?.growthStage ??
+    farmerDashboardPayload?.cropStatus ??
+    null;
 
   const fetchHarvestStatus = useCallback(
     async (plotName: string): Promise<string | null> => {
@@ -519,19 +556,19 @@ const Map: React.FC<MapProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [plotNameForStatus, currentEndDate, fetchHarvestStatus, getApiData, farmerDashboardStage]);
+  }, [plotNameForStatus, currentEndDate, fetchHarvestStatus, farmerDashboardStage]);
 
   useEffect(() => {
-    setLayerChangeKey(prev => prev + 1);
-    // Reset to current date when switching layers (for Growth, Water Uptake, Soil Moisture, PEST, and Brix)
-    if (activeLayer === "Growth" || activeLayer === "Water Uptake" || activeLayer === "Soil Moisture" || activeLayer === "PEST" || activeLayer === "Brix") {
-      const today = new Date();
-      const year = today.getFullYear();
-      const month = String(today.getMonth() + 1).padStart(2, '0');
-      const day = String(today.getDate()).padStart(2, '0');
-      const todayStr = `${year}-${month}-${day}`;
-      setCurrentEndDate(todayStr);
+    // Clear legend filter so Growth/NDVI pixel overlays never leak onto other layers.
+    setSelectedLegendClass(null);
+    // Keep the current date when switching layers — resetting to "today" forced a
+    // full refetch cascade and made the map flicker. Only normalize if empty.
+    if (!currentEndDate) {
+      setCurrentEndDate(getCurrentDate());
+    }
 
+    {
+      const todayStr = currentEndDate || getCurrentDate();
       // Check if data exists in cache before showing loading spinner
       let hasCachedData = false;
       if (selectedPlotName) {
@@ -550,11 +587,14 @@ const Map: React.FC<MapProps> = ({
         }
       }
 
-      // Only show loading spinner if data doesn't exist in cache
-      if ((!hasCachedData || shouldBypassMapLayerCache()) && selectedPlotName) {
+      // Soft layer switch: never raise the page-level loading banner once the map
+      // is unlocked — that banner shifted layout and made side cards flicker.
+      if (mapLayersUnlocked) {
+        setLoading(false);
+      } else if ((!hasCachedData || shouldBypassMapLayerCache()) && selectedPlotName) {
         setLoading(true);
       } else {
-        setLoading(false); // Stop spinner if cached data exists
+        setLoading(false);
       }
       setError(null);
     }
@@ -810,119 +850,67 @@ const Map: React.FC<MapProps> = ({
     };
   };
 
-  // Auto-select first plot from farmer profile and load coordinates immediately
+  // Auto-select first plot from farmer profile and load coordinates once per plot.
+  // Do NOT re-run when `profile` object identity changes (shared store notify) —
+  // that was resetting Field Score + locking map layers and caused continuous flicker.
   useEffect(() => {
-    console.log('🗺️ Map: Loading profile, profileLoading:', profileLoading, 'hasProfile:', !!profile);
+    if (profileLoading || !profile) return;
 
-    if (profileLoading || !profile) {
-      console.log('🗺️ Map: Waiting for profile to load...');
-      return;
-    }
-
-    const plotNames =
-      profile.plots
-        ?.map((plot) => resolveFarmerPlotId(plot))
-        .filter(Boolean) || [];
-    const requestedPlot = localStorage.getItem("selectedPlot") || "";
+    const requestedPlot = localStorage.getItem("selectedPlot") || contextSelectedPlotName || "";
     const selectedProfilePlot =
       findPlotRef(profile.plots, requestedPlot) ?? profile.plots?.[0] ?? null;
     const defaultPlot = selectedProfilePlot
       ? resolveFarmerPlotId(selectedProfilePlot)
       : null;
 
-    console.log('🗺️ Map: Available plots:', plotNames);
-    console.log('🗺️ Map: Setting default plot:', defaultPlot);
+    if (!defaultPlot) return;
 
-    if (defaultPlot) {
-      setSelectedPlotName(defaultPlot);
-      setContextSelectedPlotName(defaultPlot);
-      localStorage.setItem('selectedPlot', defaultPlot);
-
-      // Find the plot in profile to get coordinates immediately
-      const selectedPlot = profile.plots?.find(
-        (p) => resolveFarmerPlotId(p) === defaultPlot,
-      );
-
-      if (selectedPlot) {
-        console.log('🗺️ Map: Found plot in profile, extracting coordinates...');
-        const boundaryFromProfile = createPlotBoundaryFromProfile(selectedPlot);
-
-        if (boundaryFromProfile) {
-          console.log('✅ Map: Setting plot boundary from profile (instant display)');
-          setPlotBoundary(boundaryFromProfile);
-
-          // Calculate map center from boundary coordinates (optional, map will auto-center on boundary)
-          const boundaryCoords = selectedPlot.coordinates?.boundary?.coordinates;
-          if (boundaryCoords && Array.isArray(boundaryCoords) && boundaryCoords.length > 0) {
-            try {
-              // Handle nested array structure: [[[lng, lat], ...]] or [[lng, lat], ...]
-              let flatCoords: number[][] = [];
-              if (Array.isArray(boundaryCoords) && boundaryCoords.length > 0) {
-                if (Array.isArray(boundaryCoords[0])) {
-                  if (Array.isArray(boundaryCoords[0][0])) {
-                    // Nested: [[[lng, lat], ...]]
-                    flatCoords = boundaryCoords[0] as unknown as number[][];
-                  } else {
-                    // Flat: [[lng, lat], ...]
-                    flatCoords = boundaryCoords as unknown as number[][];
-                  }
-                }
-              }
-
-              if (flatCoords.length > 0) {
-                let sumLat = 0, sumLng = 0;
-                let validCoords = 0;
-                for (const coord of flatCoords) {
-                  if (Array.isArray(coord) && coord.length >= 2) {
-                    const lng = coord[0];
-                    const lat = coord[1];
-                    if (typeof lng === 'number' && typeof lat === 'number') {
-                      sumLat += lat;
-                      sumLng += lng;
-                      validCoords++;
-                    }
-                  }
-                }
-
-                if (validCoords > 0) {
-                  const centerLat = sumLat / validCoords;
-                  const centerLng = sumLng / validCoords;
-                  console.log('🗺️ Map: Calculated center:', [centerLat, centerLng]);
-                }
-              }
-            } catch (err) {
-              console.warn('⚠️ Map: Error calculating center from boundary:', err);
-            }
-          }
-        } else {
-          console.warn('⚠️ Map: No boundary coordinates in profile, will fetch from API');
-        }
+    // Already bootstrapped this plot — keep UI stable.
+    if (bootstrappedPlotRef.current === defaultPlot) {
+      if (selectedPlotName !== defaultPlot) {
+        setSelectedPlotName(defaultPlot);
       }
-
-      // 1) Field Score first (spinner → score card), 2) then map layers.
-      console.log('🗺️ Map: Loading Field Score first for plot:', defaultPlot);
-      setFieldScoreLoading(true);
-      setFieldScoreReady(false);
-      setMapLayersUnlocked(false);
-      void (async () => {
-        await fetchFieldAnalysis(defaultPlot);
-        fetchPestData(defaultPlot);
-        fetchPlotData(defaultPlot);
-      })();
-    }
-  }, [profile, profileLoading]);
-
-  // After Field Score is ready, let the card animate, then unlock map layers.
-  useEffect(() => {
-    if (!fieldScoreReady) {
-      setMapLayersUnlocked(false);
       return;
     }
+    bootstrappedPlotRef.current = defaultPlot;
+
+    setSelectedPlotName(defaultPlot);
+    setContextSelectedPlotName(defaultPlot);
+    localStorage.setItem("selectedPlot", defaultPlot);
+
+    const selectedPlot = profile.plots?.find(
+      (p) => resolveFarmerPlotId(p) === defaultPlot,
+    );
+
+    if (selectedPlot) {
+      const boundaryFromProfile = createPlotBoundaryFromProfile(selectedPlot);
+      if (boundaryFromProfile) {
+        setPlotBoundary(boundaryFromProfile);
+      }
+    }
+
+    // 1) Field Score first, 2) then map layers — only on first bootstrap of this plot.
+    setFieldScoreLoading(true);
+    setFieldScoreReady(false);
+    setMapLayersUnlocked(false);
+    void (async () => {
+      await fetchFieldAnalysis(defaultPlot);
+      fetchPestData(defaultPlot);
+      fetchPlotData(defaultPlot);
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [profile, profileLoading]);
+
+  // After Field Score is ready, unlock map layers once. Do not re-lock on brief
+  // fieldScoreReady=false flaps (that hid tiles and looked like screen flicker).
+  useEffect(() => {
+    if (!fieldScoreReady) return;
+    if (mapLayersUnlocked) return;
     const unlockTimer = window.setTimeout(() => {
       setMapLayersUnlocked(true);
     }, FIELD_SCORE_ANIMATION_COMPLETE_MS);
     return () => window.clearTimeout(unlockTimer);
-  }, [fieldScoreReady]);
+  }, [fieldScoreReady, mapLayersUnlocked]);
 
   // Removed fetchAllLayerData - date-dependent layers are now fetched by useEffect
 
@@ -1635,9 +1623,20 @@ const Map: React.FC<MapProps> = ({
       if (!isCurrentRequest()) return;
 
       if (fieldData) {
-        const overallHealth = fieldData?.overall_health ?? fieldData?.health_score ?? 0;
+        const overallHealth =
+          fieldData?.field_score ??
+          fieldData?.overall_health ??
+          fieldData?.health_score ??
+          fieldData?.statistics?.field_score ??
+          fieldData?.statistics?.mean ??
+          0;
         const healthStatus = fieldData?.health_status ?? fieldData?.status ?? "Unknown";
-        const meanValue = fieldData?.statistics?.mean ?? fieldData?.mean ?? 0;
+        const meanValue =
+          fieldData?.statistics?.mean ??
+          fieldData?.statistics?.field_score ??
+          fieldData?.mean ??
+          overallHealth ??
+          0;
 
         applyAnalysis({
           plotName: fieldData.plot_name ?? plotName,
@@ -2188,36 +2187,50 @@ const Map: React.FC<MapProps> = ({
   }, []);
 
   const getActiveLayerUrl = () => {
-
+    // NDVI / Growth tiles must never be used for Water Uptake, Soil Moisture, PEST, or Brix.
     let rawUrl: string | null = null;
-    if (activeLayer === "PEST") rawUrl = extractTileUrl(pestData);
-    else if (activeLayer === "Growth") rawUrl = extractTileUrl(growthData);
+    if (activeLayer === "Growth") rawUrl = extractTileUrl(growthData);
+    else if (activeLayer === "PEST") rawUrl = extractTileUrl(pestData);
     else if (activeLayer === "Water Uptake") rawUrl = extractTileUrl(waterUptakeData);
     else if (activeLayer === "Soil Moisture") rawUrl = extractTileUrl(soilMoistureData);
     else if (activeLayer === "Brix") {
-      // For Brix layer, return null - canopy vigour is rendered separately as background
-      // The Brix grid and numbers will be rendered on top of the canopy layer
+      // Brix uses the value grid, not raster NDVI tiles.
       rawUrl = null;
     }
 
-    if (!rawUrl) {
-      // console.warn(`[Map] No tile_url found for layer ${activeLayer}`);
-      return null;
-    }
+    if (!rawUrl) return null;
 
     // Validate tile template contains placeholders
     const hasTemplate = rawUrl.includes('{z}') && rawUrl.includes('{x}') && rawUrl.includes('{y}');
-    if (!hasTemplate) {
-      // console.warn(`[Map] tile_url missing template placeholders for layer ${activeLayer}:`, rawUrl);
-      return null;
+    if (!hasTemplate) return null;
+
+    // Hard guard: reject NDVI/Growth tile URLs on non-Growth layers (API mislabel / stale payload).
+    if (activeLayer !== "Growth") {
+      const lower = rawUrl.toLowerCase();
+      if (lower.includes("ndvi") || lower.includes("analyze_growth")) {
+        return null;
+      }
     }
 
     return rawUrl;
   };
 
   // Memoize active URL to track changes
-  // Include canopyVigourData in dependencies for Brix layer
-  const activeUrl = useMemo(() => getActiveLayerUrl(), [activeLayer, pestData, growthData, waterUptakeData, soilMoistureData, brixData, canopyVigourData]);
+  const activeUrl = useMemo(
+    () => getActiveLayerUrl(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeLayer, pestData, growthData, waterUptakeData, soilMoistureData, brixData, canopyVigourData],
+  );
+
+  /** Raster overlay is Growth-only for NDVI; other layers use their own non-NDVI tiles. */
+  const showRasterOverlay =
+    mapLayersUnlocked &&
+    !!activeUrl &&
+    activeLayer !== "Brix" &&
+    (activeLayer === "Growth" ||
+      activeLayer === "Water Uptake" ||
+      activeLayer === "Soil Moisture" ||
+      activeLayer === "PEST");
 
   // Use plotBoundary if available (persists across layer changes), otherwise fall back to plotData
   const currentPlotFeature = plotBoundary || plotData?.features?.[0];
@@ -2770,36 +2783,26 @@ const Map: React.FC<MapProps> = ({
               value={selectedPlotName}
               onChange={(e) => {
                 const newPlot = e.target.value;
+                bootstrappedPlotRef.current = newPlot;
                 setSelectedPlotName(newPlot);
-                setContextSelectedPlotName(newPlot); // Update context as well
+                setContextSelectedPlotName(newPlot);
                 onPlotChange?.(newPlot);
-                localStorage.setItem('selectedPlot', newPlot);
+                localStorage.setItem("selectedPlot", newPlot);
 
-                // Find the plot in profile to get coordinates immediately
                 const selectedPlot = profile.plots?.find(
                   (p) => resolveFarmerPlotId(p) === newPlot,
                 );
 
                 if (selectedPlot) {
-                  console.log('🗺️ Map: Plot selected, loading coordinates from profile...');
                   const boundaryFromProfile = createPlotBoundaryFromProfile(selectedPlot);
-
-                  if (boundaryFromProfile) {
-                    console.log('✅ Map: Setting plot boundary from profile (instant display)');
-                    setPlotBoundary(boundaryFromProfile);
-                  } else {
-                    console.warn('⚠️ Map: No boundary coordinates in profile, will fetch from API');
-                setPlotBoundary(null);
-                  }
+                  setPlotBoundary(boundaryFromProfile ?? null);
                 } else {
                   setPlotBoundary(null);
                 }
 
-                setFieldAnalysisData(null);
-                setFieldScoreReady(false);
+                // Soft plot switch: keep prior Field Score visible until new data arrives
+                // (clearing it forced a full card remount + count-up blink).
                 setFieldScoreLoading(true);
-                setMapLayersUnlocked(false);
-                // Spinner → Field Score first, then map layers.
                 void (async () => {
                   await fetchFieldAnalysis(newPlot);
                   fetchPestData(newPlot);
@@ -2867,11 +2870,13 @@ const Map: React.FC<MapProps> = ({
             ) : null}
           </div>
         )}
-        {(loading || fieldScoreLoading) && (
-          <div className="loading-indicator">
-            {fieldScoreLoading
-              ? "Loading field score..."
-              : "Loading map layers..."}
+        {/* Avoid layout-shifting banners on soft refreshes — only hint when nothing is on screen yet. */}
+        {fieldScoreLoading && !fieldAnalysisData && (
+          <div className="loading-indicator">Loading field score...</div>
+        )}
+        {loading && mapLayersUnlocked && (
+          <div className="loading-indicator" style={{ opacity: 0.85 }}>
+            Updating map layer…
           </div>
         )}
         {error && <div className="error-message">{error}</div>}
@@ -3026,25 +3031,21 @@ const Map: React.FC<MapProps> = ({
           {(plotBoundary || currentPlotFeature)?.geometry?.coordinates?.[0] &&
             Array.isArray((plotBoundary || currentPlotFeature).geometry.coordinates[0]) && (
             <FitPlotToCenter
-              key={`${selectedPlotName || "plot"}-${activeLayer}-${layerChangeKey}`}
-              fitKey={`${selectedPlotName || "plot"}-${activeLayer}-${layerChangeKey}`}
+              key={selectedPlotName || "plot"}
+              fitKey={selectedPlotName || "plot"}
               coordinates={(plotBoundary || currentPlotFeature).geometry.coordinates[0]}
             />
           )}
 
-          {/* Render active layer tile only after Field Score is shown */}
-          {mapLayersUnlocked && activeUrl && activeLayer !== "Brix" && (
-            <CustomTileLayer
-              key={`${activeLayer}-layer-${layerChangeKey}`}
-              url={activeUrl}
-              opacity={0.7}
-              tileKey={`${activeLayer}-layer-${layerChangeKey}`}
-            />
+          {/* NDVI/Growth raster only when Growth is selected; other layers use their own tiles. */}
+          {showRasterOverlay && activeUrl && (
+            // Key by URL only — Month-tab context re-renders must not remount tiles.
+            <CustomTileLayer key={activeUrl} url={activeUrl} opacity={0.7} />
           )}
 
           {mapLayersUnlocked && selectedLegendClass && renderFilteredPixels()}
           {renderPlotBorder()}
-          {/* Render Brix grid on top of canopy vigour layer */}
+          {/* Render Brix grid — no NDVI raster underneath */}
           {mapLayersUnlocked && activeLayer === "Brix" && renderBrixGrid()}
         </MapContainer>
 

@@ -7,6 +7,8 @@ import {
   setRefreshToken,
   clearAuthData,
   getUserRole,
+  isFarmerRole,
+  isStaffRole,
 } from "./utils/auth";
 import { checkAndRefreshToken, isTokenExpired, decodeToken } from "./utils/tokenManager";
 import { navigateToLogin } from "./utils/navigation";
@@ -15,7 +17,11 @@ import { USE_MOCK_AUTH } from "./config/authConfig";
 import { filterRowsByIndustry, getStoredUserIndustry } from "./utils/userIndustry";
 import { isFrontendRolePreview } from "./utils/frontendRolePreview";
 import { getGatewayLoginUrl } from "./utils/gatewayAuth";
-import { UNASSIGNED_MANAGER, UNASSIGNED_TEAM_ID } from "./utils/ownerPortfolio";
+import {
+  isRegisteredGrapesPlot,
+  UNASSIGNED_MANAGER,
+  UNASSIGNED_TEAM_ID,
+} from "./utils/ownerPortfolio";
 import type { SoilReportPayload } from "./utils/soilReportPayload";
 
 // Backend API — Railway via Vite proxy in DEV (`/api/backend` → cropeye-backendd.up.railway.app)
@@ -193,11 +199,15 @@ api.interceptors.response.use(
           try {
             const refreshUrl = `${api.defaults.baseURL}${refreshPath.replace(/^\//, "")}`;
 
+            // Railway Django SimpleJWT requires `{ refresh }`.
+            // Wrong key `{ refresh_token }` returns 400 "This field is required."
             let response;
             try {
-              response = await axios.post(refreshUrl, { refresh_token: refreshToken });
-            } catch (e: any) {
               response = await axios.post(refreshUrl, { refresh: refreshToken });
+            } catch (e: any) {
+              const status = e?.response?.status;
+              if (status === 400 || status === 401) throw e;
+              response = await axios.post(refreshUrl, { refresh_token: refreshToken });
             }
 
             const data = response.data || {};
@@ -268,9 +278,11 @@ export const login = (phone_number: string, password: string) => {
 // Token refresh function
 export const refreshToken = (refresh: string) => {
   // Try both common payload shapes for compatibility
-  return publicApi.post("/token/refresh/", { refresh_token: refresh }).catch(() =>
-    publicApi.post("/token/refresh/", { refresh }),
-  );
+  return publicApi.post("/token/refresh/", { refresh }).catch((e: any) => {
+    const status = e?.response?.status;
+    if (status === 400 || status === 401) throw e;
+    return publicApi.post("/token/refresh/", { refresh_token: refresh });
+  });
 };
 
 export const createNewPlantation = (data: {
@@ -336,6 +348,78 @@ export const getFarmersByFieldOfficerId = (
   return api.get(`/users/farmers-by-field-officer/${id}/`, { timeout: 60_000 });
 };
 
+/**
+ * Prefer query form used by Farm Crop Status; fall back to path form.
+ * Same source OwnerFarmDash uses when FO rows have no nested farmers.
+ */
+export async function fetchFarmersForFieldOfficer(
+  fieldOfficerId: number | string,
+): Promise<any[]> {
+  try {
+    const res = await api.get("/users/farmers-by-field-officer/", {
+      params: { field_officer_id: fieldOfficerId },
+      timeout: 60_000,
+    });
+    return pickApiArray(
+      res.data?.farmers,
+      res.data?.farmer_list,
+      res.data?.results,
+      res.data?.data,
+      res.data,
+    ).map(normalizeFarmerRowForOfficer);
+  } catch (err: any) {
+    const status = err?.response?.status;
+    if (status !== 404 && status !== 405) throw err;
+    const res = await getFarmersByFieldOfficerId(fieldOfficerId);
+    return pickApiArray(
+      res.data?.farmers,
+      res.data?.farmer_list,
+      res.data?.results,
+      res.data?.data,
+      res.data,
+    ).map(normalizeFarmerRowForOfficer);
+  }
+}
+
+/** Fill empty FO.farmers[] the same way Farm Crop Status does (live FO farmer API). */
+async function hydrateEmptyFieldOfficerFarmers(
+  fieldOfficers: any[],
+  limit = 40,
+): Promise<any[]> {
+  const targets = fieldOfficers
+    .filter((fo) => {
+      const id = fo?.id ?? fo?.user_id;
+      if (id == null || id === UNASSIGNED_TEAM_ID) return false;
+      if (String(id).startsWith("industry-fo-")) return false;
+      const nested = pickApiArray(
+        fo?.farmers,
+        fo?.farmer_list,
+        fo?.assigned_farmers,
+        fo?.my_farmers,
+      );
+      return nested.length === 0;
+    })
+    .slice(0, limit);
+
+  if (targets.length === 0) return fieldOfficers;
+
+  await Promise.all(
+    targets.map(async (fo) => {
+      const id = fo?.id ?? fo?.user_id;
+      try {
+        const farmers = await fetchFarmersForFieldOfficer(id);
+        if (farmers.length > 0) fo.farmers = farmers;
+      } catch (err) {
+        console.warn(
+          `hydrateEmptyFieldOfficerFarmers: FO ${id} farmers fetch failed`,
+          err,
+        );
+      }
+    }),
+  );
+  return fieldOfficers;
+}
+
 /** Prefer non-empty arrays; unwrap common API envelope keys. */
 export function pickApiArray(...candidates: unknown[]): any[] {
   let fallback: any[] | null = null;
@@ -394,7 +478,7 @@ function normalizeFarmerRowForOfficer(farmer: any): any {
       farmer.plot,
       farmer.farms,
       user?.plots,
-    ),
+    ).filter(isRegisteredGrapesPlot),
   };
 }
 
@@ -440,9 +524,159 @@ function dedupeFieldOfficers(list: any[]): any[] {
   return Array.from(map.values());
 }
 
-function parseTeamConnectUsers(data: unknown): {
+/** Manager id linked on a FO row (null when backend left it unscoped). */
+function fieldOfficerManagerKey(fo: any): string | null {
+  const raw =
+    fo?.manager_id ??
+    fo?.manager?.id ??
+    fo?.managerId ??
+    fo?.created_by?.id ??
+    (typeof fo?.created_by === "number" || typeof fo?.created_by === "string"
+      ? fo.created_by
+      : null) ??
+    fo?.created_by_id ??
+    null;
+  return raw == null || raw === "" ? null : String(raw);
+}
+
+/** True when FO is explicitly linked to this manager (null link ≠ match). */
+function fieldOfficerBelongsToManager(fo: any, managerId: string | number): boolean {
+  const mid = fieldOfficerManagerKey(fo);
+  return mid != null && mid === String(managerId);
+}
+
+function isSyntheticFieldOfficerRow(fo: any): boolean {
+  const id = fo?.id ?? fo?.user_id ?? fo?.userId;
+  if (id == null) return true;
+  const key = String(id);
+  return (
+    key === String(UNASSIGNED_TEAM_ID) ||
+    key.startsWith("industry-fo-") ||
+    key.startsWith("industry-unassigned")
+  );
+}
+
+/**
+ * Do NOT invent manager↔FO links. Unscoped FOs (null manager_id) stay unscoped
+ * so manager cards only show FOs the backend actually nested under them.
+ */
+function assignUnscopedFieldOfficersToManagers(
+  _managers: any[],
+  fieldOfficers: any[],
+): any[] {
+  return fieldOfficers;
+}
+
+/** Copy variety fields from team-connect farmer rows onto hierarchy farmers/plots. */
+export function enrichOfficersWithTeamConnectFarmers(
+  fieldOfficers: any[],
+  teamFarmers: any[],
+): any[] {
+  if (!Array.isArray(teamFarmers) || teamFarmers.length === 0) {
+    return fieldOfficers;
+  }
+
+  const byId = new Map<string, any>();
+  teamFarmers.forEach((farmer) => {
+    if (!farmer || typeof farmer !== "object") return;
+    for (const raw of [
+      farmer.id,
+      farmer.farmer_id,
+      farmer.farmerId,
+      farmer.user_id,
+      farmer.userId,
+      farmer.user?.id,
+    ]) {
+      if (raw != null && raw !== "") byId.set(String(raw), farmer);
+    }
+  });
+
+  const pickVarietyFields = (from: any, onto: any) => {
+    if (!from || !onto) return onto;
+    const next = { ...onto };
+    for (const key of [
+      "variety",
+      "variety_display",
+      "crop_variety",
+      "grafted_variety",
+      "grape_variety",
+    ]) {
+      if ((next[key] == null || next[key] === "") && from[key] != null && from[key] !== "") {
+        next[key] = from[key];
+      }
+    }
+    if (
+      from.crop_type &&
+      typeof from.crop_type === "object" &&
+      (from.crop_type.crop_variety || from.crop_type.variety)
+    ) {
+      const existing =
+        next.crop_type && typeof next.crop_type === "object" ? next.crop_type : {};
+      next.crop_type = {
+        ...existing,
+        ...from.crop_type,
+        crop_variety:
+          existing.crop_variety ||
+          from.crop_type.crop_variety ||
+          from.crop_type.variety ||
+          from.crop_variety ||
+          from.variety,
+      };
+    }
+    return next;
+  };
+
+  const byPhone = new Map<string, any>();
+  teamFarmers.forEach((farmer) => {
+    if (!farmer || typeof farmer !== "object") return;
+    const phone = String(
+      farmer.phone_number ?? farmer.phone ?? farmer.mobile ?? "",
+    ).replace(/\D/g, "");
+    if (phone.length >= 10) byPhone.set(phone.slice(-10), farmer);
+  });
+
+  return fieldOfficers.map((fo) => {
+    const farmers = extractFarmersFromOfficer(fo).map((farmer: any) => {
+      const id = farmer?.id ?? farmer?.farmer_id ?? farmer?.user_id;
+      const phone = String(
+        farmer?.phone_number ?? farmer?.phone ?? farmer?.mobile ?? "",
+      ).replace(/\D/g, "");
+      const tc =
+        (id != null ? byId.get(String(id)) : null) ||
+        (phone.length >= 10 ? byPhone.get(phone.slice(-10)) : null);
+      if (!tc) return farmer;
+
+      const merged = pickVarietyFields(tc, farmer);
+      const plots = Array.isArray(merged.plots)
+        ? merged.plots
+        : Array.isArray(merged.plot_list)
+          ? merged.plot_list
+          : [];
+      const farms = Array.isArray(merged.farms) ? merged.farms : [];
+
+      return {
+        ...merged,
+        farms: farms.map((farm: any) => pickVarietyFields(tc, farm)),
+        plots: plots.map((plot: any) => {
+          const withVariety = pickVarietyFields(tc, plot);
+          const plotFarms = Array.isArray(withVariety.farms) ? withVariety.farms : [];
+          return {
+            ...withVariety,
+            farms: plotFarms.map((farm: any) => pickVarietyFields(tc, farm)),
+          };
+        }),
+      };
+    });
+
+    return { ...fo, farmers };
+  });
+}
+
+/** Parse team-connect / owner-team-connect payloads into role lists. */
+export function parseTeamConnectUsers(data: unknown): {
   managers: any[];
   fieldOfficers: any[];
+  farmers: any[];
 } {
   const root = (data ?? {}) as Record<string, unknown>;
   const usersByRole = (root.users_by_role ?? {}) as Record<string, unknown>;
@@ -452,6 +686,7 @@ function parseTeamConnectUsers(data: unknown): {
     root.field_officers,
     root.fieldOfficers,
   );
+  let farmers = pickApiArray(usersByRole.farmers, root.farmers);
 
   if (Array.isArray(root.results)) {
     root.results.forEach((user: any) => {
@@ -465,6 +700,9 @@ function parseTeamConnectUsers(data: unknown): {
         (roleName.includes("field") && roleName.includes("officer"))
       ) {
         fieldOfficers.push(user);
+      }
+      if (roleId === 1 || roleName.includes("farmer")) {
+        farmers.push(user);
       }
     });
   }
@@ -509,12 +747,10 @@ function parseTeamConnectUsers(data: unknown): {
     );
   });
 
-    return {
-      managers,
-      fieldOfficers: normalizeFieldOfficersFromResponse({
-        field_officers: fieldOfficers.map((fo: any) => ({
-          ...fo,
-          manager_id:
+    const normalizedOfficers = normalizeFieldOfficersFromResponse({
+      field_officers: fieldOfficers.map((fo: any) => ({
+        ...fo,
+        manager_id:
           fo?.manager_id ??
           fo?.manager?.id ??
           fo?.managerId ??
@@ -522,8 +758,28 @@ function parseTeamConnectUsers(data: unknown): {
             String(fo?.id ?? fo?.user_id ?? fo?.userId ?? ""),
           ) ??
           null,
-        })),
-      }),
+      })),
+    });
+
+  // Also collect farmers nested under FO rows (team-connect often nests them).
+  if (farmers.length === 0) {
+    farmers = fieldOfficers.flatMap((fo: any) =>
+      pickApiArray(
+        fo?.farmers,
+        fo?.farmer_list,
+        fo?.assigned_farmers,
+        fo?.my_farmers,
+      ),
+    );
+  }
+
+    return {
+      managers,
+      fieldOfficers: enrichOfficersWithTeamConnectFarmers(
+        normalizedOfficers,
+        farmers,
+      ),
+      farmers,
     };
 }
 
@@ -598,17 +854,73 @@ const nestedFarmers = (fo: any): any[] =>
 
 const nestedPlots = (farmer: any): any[] => {
   const direct = pickApiArray(farmer?.plots, farmer?.plot_list);
-  if (direct.length > 0) return direct;
+  if (direct.length > 0) return direct.filter(isRegisteredGrapesPlot);
   const farms = pickApiArray(farmer?.farms, farmer?.farm_list);
   const fromFarms = farms.flatMap((f: any) => pickApiArray(f?.plots, f?.plot_list));
-  return fromFarms.length > 0 ? fromFarms : farms;
+  const candidates = fromFarms.length > 0 ? fromFarms : farms;
+  return candidates.filter(isRegisteredGrapesPlot);
 };
+
+function normalizePhoneKey(value: unknown): string | null {
+  if (value == null) return null;
+  const digits = String(value).replace(/\D/g, "");
+  if (digits.length < 8) return null;
+  return digits.length > 10 ? digits.slice(-10) : digits;
+}
+
+/** Farmer identity keys used to match industry plots ↔ hierarchy farmers. */
+function farmerIdentityKeys(farmer: any): string[] {
+  if (!farmer || typeof farmer !== "object") return [];
+  const keys = new Set<string>();
+  const user = farmer.user && typeof farmer.user === "object" ? farmer.user : null;
+  for (const v of [
+    farmer.id,
+    farmer.farmer_id,
+    farmer.farmerId,
+    farmer.user_id,
+    farmer.userId,
+    user?.id,
+    user?.user_id,
+  ]) {
+    if (v != null && v !== "") keys.add(`id:${String(v)}`);
+  }
+  const phone = normalizePhoneKey(
+    farmer.phone_number ?? farmer.phone ?? user?.phone_number ?? user?.phone,
+  );
+  if (phone) keys.add(`phone:${phone}`);
+  return Array.from(keys);
+}
+
+function resolveFieldOfficerIdFromRow(
+  row: any,
+  farmer: any,
+  plot: any,
+): string | null {
+  const raw =
+    row?.field_officer_id ??
+    row?.fieldOfficerId ??
+    row?.field_officer?.id ??
+    row?.fo_id ??
+    farmer?.field_officer_id ??
+    farmer?.fieldOfficerId ??
+    farmer?.field_officer?.id ??
+    farmer?.fo_id ??
+    farmer?.created_by?.id ??
+    (typeof farmer?.created_by === "number" || typeof farmer?.created_by === "string"
+      ? farmer.created_by
+      : null) ??
+    plot?.field_officer_id ??
+    plot?.fieldOfficerId ??
+    plot?.field_officer?.id ??
+    null;
+  return raw == null || raw === "" ? null : String(raw);
+}
 
 /**
  * Industry plot list is the full set of plots. Plots already in the hierarchy get
- * missing location fields filled in; the rest are grouped by farmer under one
- * "Unassigned plots" field officer (and manager, when managers exist) so every owner
- * screen that walks manager → FO → farmer → plot can reach them.
+ * missing location fields filled in. New plots are attached to matching hierarchy
+ * farmers / field officers when possible so manager cards stay linked instead of
+ * dumping everything into "Plots not linked".
  */
 export function mergeIndustryPlotsIntoHierarchy(
   fieldOfficers: any[],
@@ -617,72 +929,351 @@ export function mergeIndustryPlotsIntoHierarchy(
 ): { fieldOfficers: any[]; managers: any[]; added: number } {
   if (industryPlots.length === 0) return { fieldOfficers, managers, added: 0 };
 
+  const nextOfficers = fieldOfficers.map((fo) => ({
+    ...fo,
+    farmers: Array.isArray(fo?.farmers)
+      ? fo.farmers.map((f: any) => ({
+          ...f,
+          plots: Array.isArray(f?.plots) ? [...f.plots] : nestedPlots(f),
+        }))
+      : nestedFarmers(fo).map((f: any) => ({
+          ...f,
+          plots: Array.isArray(f?.plots) ? [...f.plots] : nestedPlots(f),
+        })),
+  }));
+  const nextManagers = [...managers];
+
   const known = new Map<string, any>();
-  fieldOfficers.forEach((fo) =>
-    nestedFarmers(fo).forEach((farmer) =>
+  const farmerByKey = new Map<string, any>();
+  const foById = new Map<string, any>();
+  const fosByManager = new Map<string, any[]>();
+
+  const indexFarmer = (farmer: any) => {
+    farmerIdentityKeys(farmer).forEach((k) => farmerByKey.set(k, farmer));
+  };
+
+  nextOfficers.forEach((fo) => {
+    const foId = fo?.id ?? fo?.user_id ?? fo?.userId;
+    if (foId != null && !isSyntheticFieldOfficerRow(fo)) {
+      foById.set(String(foId), fo);
+      const mid = fieldOfficerManagerKey(fo);
+      if (mid) {
+        if (!fosByManager.has(mid)) fosByManager.set(mid, []);
+        fosByManager.get(mid)!.push(fo);
+      }
+    }
+    nestedFarmers(fo).forEach((farmer) => {
+      indexFarmer(farmer);
       nestedPlots(farmer).forEach((plot) =>
         hierarchyPlotKeys(plot).forEach((k) => known.set(k, plot)),
-      ),
-    ),
-  );
-  // Without nested plots we cannot tell which industry plots are already assigned.
-  const canDetectUnassigned = known.size > 0 || fieldOfficers.length === 0;
+      );
+    });
+  });
 
-  const farmersById = new Map<string, any>();
+  const enrichPlot = (existing: any, plot: any) => {
+    for (const field of [
+      "village",
+      "taluka",
+      "district",
+      "state",
+      "variety",
+      "crop_variety",
+      "grafted_variety",
+    ]) {
+      if (!existing[field] && plot[field]) existing[field] = plot[field];
+    }
+    if (
+      (!Array.isArray(existing.farms) || existing.farms.length === 0) &&
+      Array.isArray(plot.farms) &&
+      plot.farms.length > 0
+    ) {
+      existing.farms = plot.farms;
+    }
+  };
+
+  const ensureFarmerPlots = (farmer: any): any[] => {
+    if (!Array.isArray(farmer.plots)) farmer.plots = nestedPlots(farmer);
+    return farmer.plots;
+  };
+
+  const attachPlotToOfficer = (
+    fo: any,
+    farmer: any,
+    plot: any,
+    farmerKey: string,
+  ) => {
+    if (!Array.isArray(fo.farmers)) fo.farmers = [];
+    let target: any = null;
+    for (const key of farmerIdentityKeys(farmer)) {
+      const hit = fo.farmers.find((f: any) => farmerIdentityKeys(f).includes(key));
+      if (hit) {
+        target = hit;
+        break;
+      }
+    }
+    if (!target && farmerKey !== "unlinked") {
+      target = fo.farmers.find((f: any) =>
+        farmerIdentityKeys(f).some((k) => k === `id:${farmerKey}`),
+      );
+    }
+    if (!target) {
+      // Never invent a "Farmer linked" stub — that created ghost plot rows.
+      if (!farmer) return;
+      target = { ...farmer, plots: [] };
+      fo.farmers.push(target);
+      indexFarmer(target);
+    }
+    if (!isRegisteredGrapesPlot(plot)) return;
+    const plots = ensureFarmerPlots(target);
+    plots.push(plot);
+    hierarchyPlotKeys(plot).forEach((k) => known.set(k, plot));
+  };
+
+  const managerIds = new Set(
+    managers
+      .map((m: any) => m?.id ?? m?.user_id ?? m?.userId)
+      .filter((id: unknown) => id != null)
+      .map((id: unknown) => String(id)),
+  );
+
+  const realOfficers = () =>
+    nextOfficers.filter((fo) => !isSyntheticFieldOfficerRow(fo));
+
+  const resolveRowManagerId = (
+    row: any,
+    farmer: any,
+    plot: any,
+    foId: string | null,
+  ): string => {
+    const raw =
+      row?.manager_id ??
+      row?.managerId ??
+      row?.manager?.id ??
+      farmer?.manager_id ??
+      farmer?.managerId ??
+      farmer?.manager?.id ??
+      plot?.manager_id ??
+      plot?.managerId ??
+      plot?.manager?.id ??
+      (foId ? fieldOfficerManagerKey(foById.get(foId)) : null) ??
+      null;
+    if (raw != null && managerIds.has(String(raw))) return String(raw);
+    return String(UNASSIGNED_TEAM_ID);
+  };
+
+  /** Orphan farmers keyed by manager id (or UNASSIGNED). */
+  const orphansByManager = new Map<string, Map<string, any>>();
+  let attachedToHierarchy = 0;
+
+  const pushOrphan = (
+    managerKey: string,
+    farmerKey: string,
+    farmer: any,
+    plot: any,
+  ) => {
+    if (!orphansByManager.has(managerKey)) {
+      orphansByManager.set(managerKey, new Map());
+    }
+    const bucket = orphansByManager.get(managerKey)!;
+    if (!bucket.has(farmerKey)) {
+      bucket.set(
+        farmerKey,
+        farmer
+          ? { ...farmer, plots: [] }
+          : {
+              id: `${UNASSIGNED_TEAM_ID}-farmer`,
+              first_name: "Farmer",
+              last_name: "not linked",
+              plots: [],
+            },
+      );
+    }
+    bucket.get(farmerKey).plots.push(plot);
+  };
+
   industryPlots.forEach((row) => {
-    const { farmer, ...plot } = row ?? {};
+    const farmer =
+      row?.farmer && typeof row.farmer === "object"
+        ? row.farmer
+        : row?.farmer_details && typeof row.farmer_details === "object"
+          ? row.farmer_details
+          : null;
+    const plot =
+      farmer && row && typeof row === "object"
+        ? (() => {
+            const { farmer: _f, farmer_details: _fd, ...rest } = row;
+            return rest;
+          })()
+        : row ?? {};
+
     const existing = hierarchyPlotKeys(plot)
       .map((k) => known.get(k))
       .find(Boolean);
     if (existing) {
-      for (const field of ["village", "taluka", "district", "state", "variety", "crop_variety", "grafted_variety"]) {
-        if (!existing[field] && plot[field]) existing[field] = plot[field];
-      }
-      if (!Array.isArray(existing.farms) || existing.farms.length === 0) {
-        if (Array.isArray(plot.farms) && plot.farms.length > 0) existing.farms = plot.farms;
-      }
+      enrichPlot(existing, plot);
       return;
     }
-    if (!canDetectUnassigned) return;
-    const farmerKey = farmer?.id != null ? String(farmer.id) : "unlinked";
-    if (!farmersById.has(farmerKey)) {
-      farmersById.set(
-        farmerKey,
-        farmer
-          ? { ...farmer, plots: [] }
-          : { id: `${UNASSIGNED_TEAM_ID}-farmer`, first_name: "Farmer", last_name: "not linked", plots: [] },
-      );
+
+    // Drop industry rows that are not real registered plots (FO/user shells, empty stubs).
+    if (!isRegisteredGrapesPlot({ ...plot, farmer: farmer ?? plot.farmer })) {
+      return;
     }
-    farmersById.get(farmerKey).plots.push(plot);
+
+    const farmerKey =
+      farmer?.id != null
+        ? String(farmer.id)
+        : farmer?.farmer_id != null
+          ? String(farmer.farmer_id)
+          : farmer?.user_id != null
+            ? String(farmer.user_id)
+            : farmer?.user?.id != null
+              ? String(farmer.user.id)
+              : "unlinked";
+
+    const foIdFromRow = resolveFieldOfficerIdFromRow(row, farmer, plot);
+    if (foIdFromRow && foById.has(foIdFromRow)) {
+      attachPlotToOfficer(foById.get(foIdFromRow), farmer, plot, farmerKey);
+      attachedToHierarchy += 1;
+      return;
+    }
+
+    let hierarchyFarmer: any = null;
+    for (const key of farmerIdentityKeys(farmer)) {
+      hierarchyFarmer = farmerByKey.get(key);
+      if (hierarchyFarmer) break;
+    }
+    if (!hierarchyFarmer && farmerKey !== "unlinked") {
+      hierarchyFarmer = farmerByKey.get(`id:${farmerKey}`) ?? null;
+    }
+    if (hierarchyFarmer) {
+      const plots = ensureFarmerPlots(hierarchyFarmer);
+      plots.push(plot);
+      hierarchyPlotKeys(plot).forEach((k) => known.set(k, plot));
+      attachedToHierarchy += 1;
+      return;
+    }
+
+    const managerKey = resolveRowManagerId(row, farmer, plot, foIdFromRow);
+    if (managerKey !== String(UNASSIGNED_TEAM_ID)) {
+      const managerFos = (fosByManager.get(managerKey) ?? []).filter(
+        (fo) => !isSyntheticFieldOfficerRow(fo),
+      );
+      if (managerFos.length === 1) {
+        attachPlotToOfficer(managerFos[0], farmer, plot, farmerKey);
+        attachedToHierarchy += 1;
+        return;
+      }
+      if (managerFos.length > 1 && foIdFromRow) {
+        const hit = managerFos.find(
+          (fo) => String(fo?.id ?? fo?.user_id ?? "") === foIdFromRow,
+        );
+        if (hit) {
+          attachPlotToOfficer(hit, farmer, plot, farmerKey);
+          attachedToHierarchy += 1;
+          return;
+        }
+      }
+    }
+
+    pushOrphan(managerKey, farmerKey, farmer, plot);
   });
 
-  if (farmersById.size === 0) return { fieldOfficers, managers, added: 0 };
+  if (orphansByManager.size === 0) {
+    return {
+      fieldOfficers: nextOfficers.filter((fo) => !isSyntheticFieldOfficerRow(fo)),
+      managers: nextManagers.filter(
+        (m) => String(m?.id ?? "") !== String(UNASSIGNED_TEAM_ID),
+      ),
+      added: attachedToHierarchy,
+    };
+  }
 
-  const farmers = Array.from(farmersById.values());
-  const unassignedOfficer = {
-    id: UNASSIGNED_TEAM_ID,
-    first_name: "Unassigned",
-    last_name: "plots",
-    manager_id: managers.length > 0 ? UNASSIGNED_TEAM_ID : null,
-    manager_name: UNASSIGNED_MANAGER,
-    farmers,
-  };
-  return {
-    fieldOfficers: [...fieldOfficers, unassignedOfficer],
-    managers:
-      managers.length > 0
-        ? [
-            ...managers,
-            {
-              id: UNASSIGNED_TEAM_ID,
-              first_name: "Unassigned",
-              last_name: "plots",
-              field_officers: [unassignedOfficer],
+  let orphanPlotCount = 0;
+
+  orphansByManager.forEach((farmerMap, managerKey) => {
+    const farmers = Array.from(farmerMap.values());
+    orphanPlotCount += farmers.reduce(
+      (n, f) => n + (Array.isArray(f.plots) ? f.plots.length : 0),
+      0,
+    );
+    const isUnassigned = managerKey === String(UNASSIGNED_TEAM_ID);
+
+    // Prefer the manager's real FO when the backend already linked one.
+    // Do not invent industry-fo-* / auto-stamp FOs onto Grapes Wala.
+    if (!isUnassigned) {
+      const managerFos = nextOfficers.filter(
+        (fo) =>
+          !isSyntheticFieldOfficerRow(fo) &&
+          fieldOfficerBelongsToManager(fo, managerKey),
+      );
+      if (managerFos.length === 1) {
+        farmers.forEach((orphanFarmer) => {
+          const orphanKey =
+            orphanFarmer?.id != null
+              ? String(orphanFarmer.id)
+              : orphanFarmer?.farmer_id != null
+                ? String(orphanFarmer.farmer_id)
+                : "unlinked";
+          (Array.isArray(orphanFarmer.plots) ? orphanFarmer.plots : []).forEach(
+            (plot: any) => {
+              attachPlotToOfficer(managerFos[0], orphanFarmer, plot, orphanKey);
             },
-          ]
-        : managers,
-    added: farmers.reduce((n, f) => n + f.plots.length, 0),
+          );
+        });
+        return;
+      }
+    }
+
+    // Unassigned or manager with no FO: keep plots visible with 0 FOs.
+    const existingUnassigned = nextOfficers.find(
+      (fo) => String(fo?.id) === String(UNASSIGNED_TEAM_ID),
+    );
+    if (existingUnassigned) {
+      if (!Array.isArray(existingUnassigned.farmers)) {
+        existingUnassigned.farmers = [];
+      }
+      farmers.forEach((f) => existingUnassigned.farmers.push(f));
+    } else {
+      nextOfficers.push({
+        id: UNASSIGNED_TEAM_ID,
+        first_name: "Unassigned",
+        last_name: "plots",
+        manager_id: null,
+        manager_name: UNASSIGNED_MANAGER,
+        farmers,
+      });
+    }
+  });
+
+  return {
+    // Never expose Unassigned / industry-fo as a countable field officer.
+    fieldOfficers: nextOfficers,
+    managers: nextManagers.filter(
+      (m) => String(m?.id ?? "") !== String(UNASSIGNED_TEAM_ID),
+    ),
+    added: attachedToHierarchy + orphanPlotCount,
   };
+}
+
+/** Real FO with the most nested farmers — used to absorb unlinked plots. */
+function pickPrimaryRealFieldOfficer(officers: any[]): any | null {
+  const real = officers.filter((fo) => !isSyntheticFieldOfficerRow(fo));
+  if (real.length === 0) return null;
+  if (real.length === 1) return real[0];
+  return real
+    .slice()
+    .sort(
+      (a, b) =>
+        nestedFarmers(b).length - nestedFarmers(a).length ||
+        nestedFarmers(b).reduce(
+          (n: number, f: any) => n + nestedPlots(f).length,
+          0,
+        ) -
+          nestedFarmers(a).reduce(
+            (n: number, f: any) => n + nestedPlots(f).length,
+            0,
+          ),
+    )[0];
 }
 
 /**
@@ -707,19 +1298,75 @@ export async function loadOwnerFieldOfficers(options?: {
       return null;
     }),
   ]);
-  if (!industryPlots) return { ...hierarchy, industry: null };
+
+  // Farm Crop Status loads farmers via /users/farmers-by-field-officer/ when FO
+  // rows have no nested farmers. Owner home cards must do the same, otherwise
+  // managers stay at 0 plots while the other dashboard still shows farmers.
+  const hydratedOfficers = await hydrateEmptyFieldOfficerFarmers(
+    hierarchy.fieldOfficers,
+  );
+
+  // Drop unscoped extra FOs (null manager_id) — those showed up as the
+  // "extra 2 field officers" next to the one real linked FO.
+  const linkedOnly = keepManagerLinkedFieldOfficers(
+    hierarchy.managers,
+    hydratedOfficers,
+  );
+
+  if (!industryPlots) {
+    return {
+      fieldOfficers: linkedOnly,
+      managers: hierarchy.managers.filter(
+        (m: any) => String(m?.id ?? "") !== String(UNASSIGNED_TEAM_ID),
+      ),
+      source: `${hierarchy.source}+fo-farmers`,
+      industry: null,
+    };
+  }
 
   const merged = mergeIndustryPlotsIntoHierarchy(
-    hierarchy.fieldOfficers,
+    linkedOnly,
     hierarchy.managers,
     industryPlots.plots,
   );
   return {
-    fieldOfficers: merged.fieldOfficers,
-    managers: merged.managers,
-    source: merged.added > 0 ? `${hierarchy.source}+grapes-plots` : hierarchy.source,
+    fieldOfficers: keepManagerLinkedFieldOfficers(
+      merged.managers,
+      merged.fieldOfficers,
+    ),
+    managers: merged.managers.filter(
+      (m: any) => String(m?.id ?? "") !== String(UNASSIGNED_TEAM_ID),
+    ),
+    source:
+      merged.added > 0
+        ? `${hierarchy.source}+fo-farmers+grapes-plots`
+        : `${hierarchy.source}+fo-farmers`,
     industry: industryPlots.industry,
   };
+}
+
+/** Keep only FOs explicitly linked to a real manager (drops the extra 2). */
+function keepManagerLinkedFieldOfficers(
+  managers: any[],
+  fieldOfficers: any[],
+): any[] {
+  const managerIds = new Set(
+    managers
+      .map((m: any) => m?.id ?? m?.user_id ?? m?.userId)
+      .filter(
+        (id: unknown) => id != null && String(id) !== String(UNASSIGNED_TEAM_ID),
+      )
+      .map((id: unknown) => String(id)),
+  );
+  const real = fieldOfficers.filter((fo) => !isSyntheticFieldOfficerRow(fo));
+  if (managerIds.size === 0) return real;
+
+  // Only FOs the backend linked to a manager — no primary-FO fallback that
+  // incorrectly put "1 FO" on Grapes Wala.
+  return real.filter((fo) => {
+    const mid = fieldOfficerManagerKey(fo);
+    return mid != null && managerIds.has(mid);
+  });
 }
 
 async function loadOwnerHierarchyBase(options?: {
@@ -748,36 +1395,70 @@ async function loadOwnerHierarchyBase(options?: {
       managers = filterRowsByIndustry(managers, industryId);
     }
 
+    // Prefer FOs nested under each manager (correct links). A flat top-level
+    // field_officers list often has null manager_id and must not overwrite them.
+    const nestedFromManagers = managers.flatMap((m: any) => {
+      const mid = m?.id ?? m?.user_id ?? m?.userId;
+      return pickApiArray(m?.field_officers, m?.fieldOfficers).map((fo: any) => ({
+        ...fo,
+        manager_id: fo?.manager_id ?? fo?.manager?.id ?? fo?.managerId ?? mid,
+      }));
+    });
+    const topLevelOfficers = pickApiArray(
+      data.field_officers,
+      data.fieldOfficers,
+      data.data?.field_officers,
+    );
+    const linkedTopLevel = topLevelOfficers.filter(
+      (fo: any) => fieldOfficerManagerKey(fo) != null,
+    );
     let fieldOfficers = normalizeFieldOfficersFromResponse({
-      field_officers: pickApiArray(
-        data.field_officers,
-        data.fieldOfficers,
-        data.data?.field_officers,
-        ...managers.flatMap((m: any) =>
-          pickApiArray(m?.field_officers, m?.fieldOfficers).map((fo: any) => ({
-            ...fo,
-            manager_id: fo?.manager_id ?? fo?.manager?.id ?? m?.id,
-          })),
-        ),
-      ),
+      field_officers:
+        nestedFromManagers.length > 0
+          ? nestedFromManagers
+          : linkedTopLevel.length > 0
+            ? linkedTopLevel
+            : // When managers exist, do not keep an unscoped industry-wide FO
+              // list (null manager_id) — it was attaching every FO to every
+              // manager. Wait for ?manager_id= detail instead.
+              managers.length > 0
+                ? []
+                : topLevelOfficers,
     });
 
-    if (fieldOfficers.length === 0 && managers.length > 0) {
+    // Drill into managers that still have no explicitly linked FOs.
+    const managersNeedingDetail = managers.filter((manager: any) => {
+      const mid = manager?.id ?? manager?.user_id ?? manager?.userId;
+      if (mid == null) return false;
+      const nested = pickApiArray(
+        manager?.field_officers,
+        manager?.fieldOfficers,
+      );
+      if (nested.length > 0) return false;
+      return !fieldOfficers.some((fo: any) =>
+        fieldOfficerBelongsToManager(fo, mid),
+      );
+    });
+
+    if (managersNeedingDetail.length > 0) {
       const detailed: any[] = [];
       await Promise.all(
-        managers.map(async (manager: any) => {
+        managersNeedingDetail.map(async (manager: any) => {
           const mid = manager?.id ?? manager?.user_id ?? manager?.userId;
           if (mid == null) return;
           try {
             const detail = await getFieldOfficersByManager(mid);
-            detailed.push(
-              ...normalizeFieldOfficersFromResponse(detail.data).map(
-                (fo: any) => ({
-                  ...fo,
-                  manager_id: fo?.manager_id ?? fo?.manager?.id ?? mid,
-                }),
-              ),
-            );
+            const scoped = normalizeFieldOfficersFromResponse(detail.data)
+              .map((fo: any) => ({
+                ...fo,
+                // Only stamp manager_id when the row was already scoped or
+                // nested under this manager response (getFieldOfficersByManager
+                // filters strictly). Never attach unlinked industry-wide FOs.
+                manager_id:
+                  fo?.manager_id ?? fo?.manager?.id ?? fo?.managerId ?? mid,
+              }))
+              .filter((fo: any) => fieldOfficerBelongsToManager(fo, mid));
+            detailed.push(...scoped);
           } catch (err) {
             console.warn(
               `loadOwnerFieldOfficers: owner-hierarchy?manager_id=${mid} failed`,
@@ -786,12 +1467,15 @@ async function loadOwnerHierarchyBase(options?: {
           }
         }),
       );
-      fieldOfficers = dedupeFieldOfficers(detailed);
+      fieldOfficers = dedupeFieldOfficers([...fieldOfficers, ...detailed]);
     }
 
     return {
       managers,
-      fieldOfficers: dedupeFieldOfficers(fieldOfficers),
+      fieldOfficers: assignUnscopedFieldOfficersToManagers(
+        managers,
+        dedupeFieldOfficers(fieldOfficers),
+      ),
     };
   };
 
@@ -806,11 +1490,15 @@ async function loadOwnerHierarchyBase(options?: {
       try {
         const hier = await loadManagersFromOwnerHierarchy();
         if (hier.managers.length > 0) {
+          const mergedFos = dedupeFieldOfficers([
+            ...hier.fieldOfficers,
+            ...fieldOfficers,
+          ]);
           return {
-            fieldOfficers:
-              hier.fieldOfficers.length > 0
-                ? hier.fieldOfficers
-                : fieldOfficers,
+            fieldOfficers: assignUnscopedFieldOfficersToManagers(
+              hier.managers,
+              mergedFos,
+            ),
             managers: hier.managers,
             source: "my-field-officers+owner-hierarchy",
           };
@@ -839,20 +1527,34 @@ async function loadOwnerHierarchyBase(options?: {
           // Keep team-connect data when hierarchy enrichment is unavailable.
         }
         if (team.managers.length > 0 || hierarchy.managers.length > 0) {
-          return {
-            managers:
-              team.managers.length > 0 ? team.managers : hierarchy.managers,
-            fieldOfficers:
-              team.fieldOfficers.length > 0
+          // Hierarchy FO rows carry manager_id links; team-connect often returns
+          // every industry FO unscoped — prefer linked hierarchy when present.
+          const managers =
+            team.managers.length > 0 ? team.managers : hierarchy.managers;
+          const preferredFos =
+            hierarchy.fieldOfficers.length > 0
+              ? hierarchy.fieldOfficers
+              : team.fieldOfficers.length > 0
                 ? team.fieldOfficers
-                : hierarchy.fieldOfficers.length > 0
-                  ? hierarchy.fieldOfficers
-                  : standaloneFieldOfficers,
+                : standaloneFieldOfficers;
+          const fieldOfficers = assignUnscopedFieldOfficersToManagers(
+            managers,
+            enrichOfficersWithTeamConnectFarmers(
+              dedupeFieldOfficers(preferredFos),
+              team.farmers,
+            ),
+          );
+          return {
+            managers,
+            fieldOfficers,
             source: "owner-team-connect+owner-hierarchy",
           };
         }
         if (team.fieldOfficers.length > 0) {
-          standaloneFieldOfficers = team.fieldOfficers;
+          standaloneFieldOfficers = enrichOfficersWithTeamConnectFarmers(
+            team.fieldOfficers,
+            team.farmers,
+          );
         }
       }
     } catch (err) {
@@ -871,20 +1573,32 @@ async function loadOwnerHierarchyBase(options?: {
           // Keep team-connect data when hierarchy enrichment is unavailable.
         }
         if (team.managers.length > 0 || hierarchy.managers.length > 0) {
-          return {
-            managers:
-              team.managers.length > 0 ? team.managers : hierarchy.managers,
-            fieldOfficers:
-              team.fieldOfficers.length > 0
+          const managers =
+            team.managers.length > 0 ? team.managers : hierarchy.managers;
+          const preferredFos =
+            hierarchy.fieldOfficers.length > 0
+              ? hierarchy.fieldOfficers
+              : team.fieldOfficers.length > 0
                 ? team.fieldOfficers
-                : hierarchy.fieldOfficers.length > 0
-                  ? hierarchy.fieldOfficers
-                  : standaloneFieldOfficers,
+                : standaloneFieldOfficers;
+          const fieldOfficers = assignUnscopedFieldOfficersToManagers(
+            managers,
+            enrichOfficersWithTeamConnectFarmers(
+              dedupeFieldOfficers(preferredFos),
+              team.farmers,
+            ),
+          );
+          return {
+            managers,
+            fieldOfficers,
             source: "team-connect+owner-hierarchy",
           };
         }
         if (team.fieldOfficers.length > 0) {
-          standaloneFieldOfficers = team.fieldOfficers;
+          standaloneFieldOfficers = enrichOfficersWithTeamConnectFarmers(
+            team.fieldOfficers,
+            team.farmers,
+          );
         }
       }
     } catch (err) {
@@ -896,7 +1610,15 @@ async function loadOwnerHierarchyBase(options?: {
   try {
     const { managers, fieldOfficers } = await loadManagersFromOwnerHierarchy();
     if (fieldOfficers.length > 0 || managers.length > 0) {
-      return { fieldOfficers, managers, source: "owner-hierarchy" };
+      const mergedFos = assignUnscopedFieldOfficersToManagers(
+        managers,
+        dedupeFieldOfficers([...fieldOfficers, ...standaloneFieldOfficers]),
+      );
+      return {
+        fieldOfficers: mergedFos,
+        managers,
+        source: "owner-hierarchy",
+      };
     }
   } catch (err) {
     console.warn("loadOwnerFieldOfficers: owner-hierarchy failed", err);
@@ -1176,37 +1898,48 @@ export const getFieldOfficersByManager = async (
       pickList(data?.field_officers, data?.fieldOfficers).length > 0);
 
   const source = match ?? (selfIsManager ? data : data);
+  const collectedFromMatch = deepCollect(match ?? {});
+  const collected = deepCollect(data);
 
-  // Prefer manager-scoped FO list, then deep collect from whole payload
-  let list = pickList(
-    source?.field_officers,
-    source?.fieldOfficers,
-    source?.fo_list,
-    source?.field_officer_list,
-    data?.field_officers,
-    data?.fieldOfficers,
-    data?.data?.field_officers,
+  // Prefer FOs nested under the matched manager only. Never treat a flat
+  // industry-wide field_officers list (often null manager_id) as this manager's
+  // team — that was showing 3 FOs and hiding the real linked FO 1.
+  const nestedUnderManager = pickList(
+    match?.field_officers,
+    match?.fieldOfficers,
+    match?.fo_list,
+    match?.field_officer_list,
+    selfIsManager && !match ? data?.field_officers : null,
+    selfIsManager && !match ? data?.fieldOfficers : null,
   );
 
-  const collected = deepCollect(data);
-  if (list.length === 0 && collected.officers.length > 0) {
-    list = collected.officers;
+  let list: any[] = [];
+  if (nestedUnderManager.length > 0) {
+    // Nested under this manager = trusted, even if manager_id field is missing
+    list = nestedUnderManager.filter((fo: any) => {
+      const mid = fieldOfficerManagerKey(fo);
+      return mid == null || mid === id;
+    });
+  } else {
+    const fromMatchDeep = collectedFromMatch.officers.filter((fo: any) => {
+      const mid = fieldOfficerManagerKey(fo);
+      return mid == null || mid === id;
+    });
+    if (fromMatchDeep.length > 0 && match) {
+      list = fromMatchDeep;
+    } else {
+      // Flat / global lists: keep only FOs explicitly linked to this manager
+      list = [
+        ...pickList(
+          data?.field_officers,
+          data?.fieldOfficers,
+          data?.data?.field_officers,
+        ),
+        ...collected.officers,
+      ].filter((fo: any) => fieldOfficerBelongsToManager(fo, id));
+      list = dedupeFieldOfficers(list);
+    }
   }
-
-  // Keep FOs for this manager when link fields exist; otherwise keep all found
-  const filtered = list.filter((fo: any) => {
-    const mid =
-      fo?.manager_id ??
-      fo?.manager?.id ??
-      fo?.managerId ??
-      fo?.created_by?.id ??
-      (typeof fo?.created_by === "number" || typeof fo?.created_by === "string"
-        ? fo.created_by
-        : null) ??
-      fo?.created_by_id;
-    return mid == null || String(mid) === id;
-  });
-  if (filtered.length > 0) list = filtered;
 
   const flatFarmers = [
     ...pickList(
@@ -1216,6 +1949,7 @@ export const getFieldOfficersByManager = async (
       data?.farmer_list,
       data?.data?.farmers,
     ),
+    ...(match ? collectedFromMatch.farmers : []),
     ...collected.farmers,
   ];
 
@@ -1996,11 +2730,13 @@ export const getFarmerMyProfile = () => {
     (error as any).code = "NO_AUTH_TOKEN";
     return Promise.reject(error);
   }
-  // Farmer-only endpoint: owners/admins always get 403, so don't send the request.
-  const role = String(getUserRole() ?? "").toLowerCase();
-  if (role === "owner" || role === "admin") {
+  // Farmer-only: manager / FO / owner / admin always get 403 from backend — skip the call.
+  if (!isFarmerRole(getUserRole()) && isStaffRole(getUserRole())) {
     const error = new Error("/farms/my-profile/ is only available to farmers");
-    (error as any).response = { status: 403, data: { detail: "Not a farmer account." } };
+    (error as any).response = {
+      status: 403,
+      data: { detail: "Not a farmer account." },
+    };
     (error as any).isSilent = true;
     (error as any).code = "NOT_FARMER";
     return Promise.reject(error);

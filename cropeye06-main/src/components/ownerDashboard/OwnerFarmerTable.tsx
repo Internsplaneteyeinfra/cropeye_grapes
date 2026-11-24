@@ -11,6 +11,7 @@ import { EmptyState, fmt, fmtInt } from "./ownerDashboardUi";
 import { HEALTH_ORDER, type HealthStatus, type PlotHealth } from "../../hooks/useOwnerScopeHealth";
 import type { SeasonStage } from "../../hooks/useOwnerSeasonStages";
 import { MISSING_LABEL, satelliteState } from "../../utils/dataAvailability";
+import { VARIETY_NOT_REPORTED } from "../../utils/grapeVarieties";
 import { HEALTH_STYLE } from "./OwnerHealthBoard";
 
 type Row = {
@@ -185,6 +186,7 @@ const OwnerFarmerTable: React.FC<Props> = ({
               {shown.map((r, i) => {
                 const active = r.summary != null && plots.some((p) => p.key === selectedKey && plotFarmerKey(p) === r.key);
                 const varieties = unique(r.plots.map((p) => p.variety));
+                const varietySecondary = unique(r.plots.map((p) => p.varietySecondary)).join(", ");
                 const plotStages = r.plots.map((p) => stages.get(p.plotId)).filter((s): s is SeasonStage => !!s);
                 const stagePending = r.plots.some((p) => p.plotId && !stages.has(p.plotId) && !stagesFailed.has(p.plotId));
                 const stageName = joinFirst(unique(plotStages.map((s) => s.stageName)));
@@ -238,11 +240,21 @@ const OwnerFarmerTable: React.FC<Props> = ({
                       <>
                         <td className="max-w-[160px] px-3 py-2 text-slate-700">
                           {varieties.length > 0 ? (
-                            <span className="block truncate" title={varieties.join(", ")}>
-                              {varieties.join(", ")}
+                            <span className="block min-w-0" title={[varieties.join(", "), varietySecondary].filter(Boolean).join(" · ")}>
+                              <span className="block truncate">{varieties.join(", ")}</span>
+                              {varietySecondary ? (
+                                <span className="block truncate text-[11px] text-slate-400">
+                                  {varietySecondary}
+                                </span>
+                              ) : null}
                             </span>
                           ) : (
-                            missing("Variety was not entered at farm registration.")
+                            <span
+                              className="text-xs text-slate-400"
+                              title="crop_variety was null/empty on Farm and team-connect farmer."
+                            >
+                              {VARIETY_NOT_REPORTED}
+                            </span>
                           )}
                         </td>
                         <td className="max-w-[170px] px-3 py-2 text-slate-700">

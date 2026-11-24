@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from "react";
+import React, { useState, useEffect, useRef, useMemo, startTransition } from "react";
 import CropStageValue from "./CropStageValue";
 import {
   Line,
@@ -1140,7 +1140,7 @@ const FarmerDashboard: React.FC = () => {
         ? selectedPlotName
         : plotIdOptions[0];
 
-    setCurrentPlotId(effective);
+    setCurrentPlotId((prev) => (prev === effective ? prev : effective));
     if (selectedPlotName !== effective) {
       setSelectedPlotName(effective);
     }
@@ -1150,7 +1150,13 @@ const FarmerDashboard: React.FC = () => {
   useEffect(() => {
     if (!profile || profileLoading || !currentPlotId) return;
     const fromProfile = metricsFromFarmerProfile(profile, currentPlotId);
-    setMetrics((prev) => mergeDashboardMetrics(prev, fromProfile));
+    setMetrics((prev) => {
+      const next = mergeDashboardMetrics(prev, fromProfile);
+      // Avoid re-render/flicker when profile object identity changes but values are unchanged.
+      const keys = Object.keys(next) as (keyof typeof next)[];
+      if (keys.every((k) => prev[k] === next[k])) return prev;
+      return next;
+    });
   }, [profile, profileLoading, currentPlotId]);
 
   useEffect(() => {
@@ -1158,36 +1164,23 @@ const FarmerDashboard: React.FC = () => {
     const profileArea = getPlotAreaAcresFromProfile(profileRef.current, currentPlotId);
 
     if (prevPlotIdRef.current !== null && prevPlotIdRef.current !== currentPlotId) {
+      // Soft plot switch: keep prior metrics visible until new data arrives.
+      // Wiping every field to null caused a full-dashboard blink/flicker.
       dataLoadedRef.current = {};
       dashboardLoadInFlightRef.current = null;
-      setDashboardDataLoading(true);
       setDashboardLoadError(null);
       setLineChartData([]);
       setAggregatedData([]);
       setCombinedChartData([]);
       setSinglePlotMetrics({});
-      setMetrics({
-        brix: null,
-        brixMin: null,
-        brixMax: null,
-        recovery: null,
-        area: profileArea,
-        biomass: null,
-        totalBiomass: null,
-        stressCount: null,
-        stressTotalDays: null,
-        irrigationEvents: null,
-        sugarYieldMean: null,
-        daysToHarvest: null,
-        brixDays: null,
-        growthStage: null,
-        soilPH: null,
-        organicCarbonDensity: null,
-        actualYield: null,
-        cnRatio: null,
-        sugarYieldMax: null,
-        sugarYieldMin: null,
-      });
+      if (profileArea != null) {
+        setMetrics((prev) => ({ ...prev, area: profileArea }));
+      }
+      // Only show loading hint if we don't already have cached payload for this plot.
+      const hasCached =
+        !!getCache(`agroSingle_v1_${currentPlotId}_${getLocalDateIso()}`) ||
+        !!getApiDataRef.current("agroSingle", currentPlotId);
+      setDashboardDataLoading(!hasCached);
     } else if (profileArea != null) {
       setMetrics((prev) => (prev.area != null ? prev : { ...prev, area: profileArea }));
     }
@@ -1356,7 +1349,7 @@ const FarmerDashboard: React.FC = () => {
       }
     }
 
-    setVigourPixelPct(null);
+    // Keep prior vigour visible while fetching — clearing caused chart flicker.
     setVigourChartLoading(true);
     (async () => {
       try {
@@ -1590,6 +1583,7 @@ const FarmerDashboard: React.FC = () => {
       setMetrics((prev) => ({ ...prev, area: profileArea }));
     }
 
+    // Soft load: cards keep prior values; banner only shows when hasAnyMetric is false.
     setDashboardDataLoading(true);
     setDashboardLoadError(null);
     dashboardLoadInFlightRef.current = currentPlotId;
@@ -2210,7 +2204,9 @@ const FarmerDashboard: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [currentPlotId, profileLoading, brixChartTick, profile]);
+  // Intentionally omit `profile` — identity churn from the shared profile store
+  // was re-triggering this effect and blinking the acidity/sugar chart.
+  }, [currentPlotId, profileLoading, brixChartTick]);
 
   // Ripening / Harvest milestones (this card only; GET /grapes/ripening-stage?plot_name=…)
   useEffect(() => {
@@ -2416,9 +2412,12 @@ const FarmerDashboard: React.FC = () => {
         (period) => (
           <button
             key={period}
-            onClick={() => setTimePeriod(period)}
-            className={`px-3 py-1 rounded-md text-xs font-medium transition-all duration-200 ${timePeriod === period
-              ? "bg-blue-500 text-white shadow-md transform scale-105"
+            onClick={() => {
+              // Avoid layout thrash / chart remount flash on Monthly toggle.
+              startTransition(() => setTimePeriod(period));
+            }}
+            className={`px-3 py-1 rounded-md text-xs font-medium transition-colors duration-150 ${timePeriod === period
+              ? "bg-blue-500 text-white shadow-md"
               : "bg-gray-100 text-gray-700 hover:bg-gray-200 hover:shadow-sm"
               }`}
           >
@@ -2496,8 +2495,17 @@ const FarmerDashboard: React.FC = () => {
       });
   };
 
-  const showLoadingDataBanner = profileLoading;
-  const showApiLoadingHint = dashboardDataLoading && !profileLoading && !!currentPlotId;
+  const showLoadingDataBanner = profileLoading && !currentPlotId;
+  // Only show the metrics banner on the first paint before any values exist —
+  // toggling it on/off shifts layout and looks like full-page flicker.
+  const hasAnyMetric =
+    metrics.brix != null ||
+    metrics.biomass != null ||
+    metrics.area != null ||
+    metrics.growthStage != null ||
+    metrics.sugarYieldMean != null;
+  const showApiLoadingHint =
+    dashboardDataLoading && !profileLoading && !!currentPlotId && !hasAnyMetric;
 
   const metricOrLoader = (
     value: React.ReactNode,
@@ -3149,6 +3157,7 @@ const FarmerDashboard: React.FC = () => {
                     strokeWidth={2}
                     dot={{ r: 3, fill: lineStyles.growth.color }}
                     activeDot={{ r: 4, fill: lineStyles.growth.color }}
+                    isAnimationActive={false}
                   />
                 )}
                 {visibleLines.stress && (
@@ -3159,6 +3168,7 @@ const FarmerDashboard: React.FC = () => {
                     strokeWidth={2}
                     dot={{ r: 3, fill: lineStyles.stress.color }}
                     activeDot={{ r: 4, fill: lineStyles.stress.color }}
+                    isAnimationActive={false}
                   />
                 )}
                 {visibleLines.water && (
@@ -3169,6 +3179,7 @@ const FarmerDashboard: React.FC = () => {
                     strokeWidth={2}
                     dot={{ r: 3, fill: lineStyles.water.color }}
                     activeDot={{ r: 4, fill: lineStyles.water.color }}
+                    isAnimationActive={false}
                   />
                 )}
                 {visibleLines.moisture && (
@@ -3179,6 +3190,7 @@ const FarmerDashboard: React.FC = () => {
                     strokeWidth={2}
                     dot={{ r: 3, fill: lineStyles.moisture.color }}
                     activeDot={{ r: 4, fill: lineStyles.moisture.color }}
+                    isAnimationActive={false}
                   />
                 )}
 
@@ -3187,6 +3199,7 @@ const FarmerDashboard: React.FC = () => {
                     dataKey="stressLevel"
                     fill="#f97316"
                     shape={<CustomStressDot />}
+                    isAnimationActive={false}
                   />
                 )}
               </ComposedChart>

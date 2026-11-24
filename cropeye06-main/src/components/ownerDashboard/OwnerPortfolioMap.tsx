@@ -19,11 +19,21 @@ import type { SeasonStage } from "../../hooks/useOwnerSeasonStages";
 import { monthLabel, monthOf } from "../../utils/pruningOverview";
 import { plotFarmerKey } from "./OwnerScopeSelector";
 import { fmt, fmtInt } from "./ownerDashboardUi";
+import { getGrapesAdminBaseUrl } from "../../utils/serviceUrls";
+import { getCache, mapLayerCacheMaxAgeMs, setCache } from "../../utils/cache";
+import { toBackendPlotName } from "../../utils/plotName";
 
-export type MapColorMode = "stage" | "foundation" | "fruit" | "yield" | "brix";
+export type MapColorMode =
+  | "stage"
+  | "growth"
+  | "foundation"
+  | "fruit"
+  | "yield"
+  | "brix";
 
 export const MAP_COLOR_MODES: { key: MapColorMode; label: string }[] = [
   { key: "stage", label: "Crop stage" },
+  { key: "growth", label: "Growth" },
   { key: "foundation", label: "Foundation pruning" },
   { key: "fruit", label: "Fruit pruning" },
   { key: "yield", label: "Expected yield" },
@@ -33,6 +43,10 @@ export const MAP_COLOR_MODES: { key: MapColorMode; label: string }[] = [
 /** Geographic centre of Maharashtra, used only until plots are loaded. */
 const MAHARASHTRA_CENTER: [number, number] = [19.6, 75.5];
 const POLYGON_LIMIT = 600;
+/** Cap concurrent analyze_Growth fetches on the portfolio map. */
+const GROWTH_TILE_LIMIT = 40;
+/** Per-plot timeout — admin/Earth Engine often needs 20–60s; never hang forever. */
+const GROWTH_FETCH_TIMEOUT_MS = 90_000;
 
 const PALETTE = [
   "#f59e0b", "#22c55e", "#3b82f6", "#a855f7", "#ec4899", "#14b8a6",
@@ -62,34 +76,155 @@ const formatDay = (iso: string | null) => {
     : "Not saved";
 };
 
-const FitToPlots: React.FC<{ points: [number, number][]; fitKey: string }> = ({ points, fitKey }) => {
+const toRad = (d: number) => (d * Math.PI) / 180;
+const distKm = (a: [number, number], b: [number, number]) => {
+  const R = 6371;
+  const dLat = toRad(b[0] - a[0]);
+  const dLon = toRad(b[1] - a[1]);
+  const lat1 = toRad(a[0]);
+  const lat2 = toRad(b[0]);
+  const h =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
+};
+
+/** Largest set of points within `radiusKm` of a seed — avoids statewide zoom-out. */
+function densestCluster(
+  points: [number, number][],
+  radiusKm = 5,
+): [number, number][] {
+  if (points.length <= 1) return points;
+  let best = points;
+  let bestCount = 0;
+  for (const seed of points) {
+    const group = points.filter((p) => distKm(seed, p) <= radiusKm);
+    if (group.length > bestCount) {
+      bestCount = group.length;
+      best = group;
+    }
+  }
+  return best;
+}
+
+/**
+ * Default = farm-block zoom (reference image). `all` = fit every plot (Show all).
+ * maxZoom alone is not enough: spread-out plot centres force Leaflet to zoom out.
+ */
+const FitToPlots: React.FC<{
+  points: [number, number][];
+  centers: [number, number][];
+  fitKey: string;
+  mode: "farm" | "all";
+}> = ({ points, centers, fitKey, mode }) => {
   const map = useMap();
   useEffect(() => {
-    const timer = window.setTimeout(() => map.invalidateSize(), 200);
-    return () => window.clearTimeout(timer);
-  }, [map]);
-  useEffect(() => {
-    if (points.length === 0) return;
-    if (points.length === 1) {
-      map.setView(points[0], 16);
-      return;
-    }
-    map.fitBounds(L.latLngBounds(points), { padding: [40, 40], maxZoom: 17 });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const run = () => map.invalidateSize({ animate: false });
+    const t1 = window.setTimeout(run, 50);
+    const t2 = window.setTimeout(run, 250);
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+    };
   }, [map, fitKey]);
+  useEffect(() => {
+    const valid = (mode === "farm" ? centers : points).filter(
+      (p) =>
+        Array.isArray(p) &&
+        p.length >= 2 &&
+        Number.isFinite(p[0]) &&
+        Number.isFinite(p[1]) &&
+        !(Math.abs(p[0]) < 1e-6 && Math.abs(p[1]) < 1e-6),
+    );
+    if (valid.length === 0) return;
+
+    const target = mode === "farm" ? densestCluster(valid, 5) : valid;
+
+    const apply = () => {
+      try {
+        map.invalidateSize({ animate: false });
+        if (target.length === 1) {
+          map.setView(target[0], 18, { animate: false });
+          return;
+        }
+        const bounds = L.latLngBounds(target);
+        map.fitBounds(bounds, {
+          padding: mode === "farm" ? [36, 36] : [40, 40],
+          maxZoom: mode === "farm" ? 18 : 16,
+          animate: false,
+        });
+        // Enforce farm-level zoom when bounds were still too wide.
+        if (mode === "farm" && map.getZoom() < 16) {
+          map.setView(bounds.getCenter(), 17, { animate: false });
+        }
+      } catch {
+        map.setView(target[0], 17, { animate: false });
+      }
+    };
+
+    apply();
+    const settle = window.setTimeout(apply, 200);
+    return () => window.clearTimeout(settle);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [map, fitKey, mode]);
   return null;
 };
 
-/** Keeps the overview zoom; only pans when the selected plot is outside the visible area. */
-const FocusPlot: React.FC<{ point: [number, number] | null }> = ({ point }) => {
+/** Zoom into the selected plot like the farm-block reference. */
+const FocusSelectedPlot: React.FC<{
+  selectedKey: string | null;
+  center: [number, number] | null;
+  boundary: [number, number][] | null;
+}> = ({ selectedKey, center, boundary }) => {
   const map = useMap();
   useEffect(() => {
-    if (point && !map.getBounds().pad(-0.1).contains(point)) {
-      map.panTo(point, { animate: true, duration: 0.5 });
+    if (!selectedKey) return;
+    if (boundary && boundary.length > 2) {
+      try {
+        map.fitBounds(L.latLngBounds(boundary), {
+          padding: [24, 24],
+          maxZoom: 19,
+          animate: true,
+        });
+        if (map.getZoom() < 17) {
+          map.setView(L.latLngBounds(boundary).getCenter(), 18, { animate: true });
+        }
+        return;
+      } catch {
+        /* fall through */
+      }
     }
-  }, [map, point]);
+    if (center) {
+      map.setView(center, 18, { animate: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [map, selectedKey]);
   return null;
 };
+
+function extractGrowthTileUrl(data: unknown): string | null {
+  if (!data || typeof data !== "object") return null;
+  const root = data as Record<string, any>;
+  const candidates = [
+    root?.features?.[0]?.properties?.tile_url,
+    root?.features?.[0]?.properties?.tileURL,
+    root?.features?.[0]?.properties?.tileServerUrl,
+    root?.features?.[0]?.properties?.tiles,
+    root?.properties?.tile_url,
+    root?.tile_url,
+    root?.tileURL,
+    root?.tileServerUrl,
+  ].filter(Boolean);
+  for (const c of candidates) {
+    if (Array.isArray(c) && typeof c[0] === "string") {
+      if (c[0].includes("{z}") && c[0].includes("{x}") && c[0].includes("{y}")) return c[0];
+    }
+    if (typeof c === "string" && c.includes("{z}") && c.includes("{x}") && c.includes("{y}")) {
+      return c;
+    }
+  }
+  return null;
+}
 
 /** Leaflet only tracks window resizes; the card height follows the side column, so watch the container. */
 const ResizeOnChange: React.FC = () => {
@@ -127,14 +262,23 @@ const OwnerPortfolioMap: React.FC<Props> = ({
   const [isFull, setIsFull] = useState(false);
   const [highlight, setHighlight] = useState<string | null>(null);
   const [fitNonce, setFitNonce] = useState(0);
+  /** `farm` = zoomed-in cluster (default); `all` = Show all plots. */
+  const [fitMode, setFitMode] = useState<"farm" | "all">("farm");
   const [dismissedSelectedPopup, setDismissedSelectedPopup] = useState<string | null>(null);
+  /** plot.key → analyze_Growth tile URL */
+  const [growthTiles, setGrowthTiles] = useState<Record<string, string>>({});
+  const [growthTilesLoading, setGrowthTilesLoading] = useState(false);
 
   useEffect(() => {
     const onChange = () => setIsFull(document.fullscreenElement === wrapRef.current);
     document.addEventListener("fullscreenchange", onChange);
     return () => document.removeEventListener("fullscreenchange", onChange);
   }, []);
-  useEffect(() => setHighlight(null), [colorMode, plots]);
+  useEffect(() => {
+    setHighlight(null);
+    setFitMode("farm");
+    setFitNonce((n) => n + 1);
+  }, [colorMode, plots]);
   useEffect(() => setDismissedSelectedPopup(null), [selectedKey]);
 
   const toggleFullscreen = () => {
@@ -161,6 +305,11 @@ const OwnerPortfolioMap: React.FC<Props> = ({
 
   /** Raw category key and label for one plot in the current colour mode. */
   const rawCategory = (plot: OwnerPlotRecord): { key: string; label: string } => {
+    if (colorMode === "growth") {
+      if (growthTiles[plot.key]) return { key: "growth", label: "Growth (NDVI)" };
+      if (growthTilesLoading) return { key: "~loading", label: "Loading Growth…" };
+      return { key: "~none", label: "No Growth tile" };
+    }
     if (colorMode === "yield" || colorMode === "brix") {
       const v = colorMode === "yield" ? yieldOf(plot) : brixOf(plot);
       if (v == null || !range) return { key: "~none", label: "No data" };
@@ -190,7 +339,7 @@ const OwnerPortfolioMap: React.FC<Props> = ({
     located.forEach(({ plot }) => out.set(plot.key, rawCategory(plot).key));
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [located, colorMode, stages, stagesFailed, range]);
+  }, [located, colorMode, stages, stagesFailed, range, growthTiles, growthTilesLoading]);
 
   const categories = useMemo<Category[]>(() => {
     const acc = new Map<string, { label: string; plots: number; farmers: Set<string> }>();
@@ -201,12 +350,14 @@ const OwnerPortfolioMap: React.FC<Props> = ({
       entry.farmers.add(plotFarmerKey(plot));
       acc.set(key, entry);
     });
-    const rampOrder = ["high", "medium", "low"];
+    const rampOrder = ["high", "medium", "low", "growth"];
     const list = [...acc.entries()].sort(([a, x], [b, y]) => {
       const am = a.startsWith("~");
       const bm = b.startsWith("~");
       if (am !== bm) return am ? 1 : -1;
-      if (colorMode === "yield" || colorMode === "brix") return rampOrder.indexOf(a) - rampOrder.indexOf(b);
+      if (colorMode === "yield" || colorMode === "brix" || colorMode === "growth") {
+        return rampOrder.indexOf(a) - rampOrder.indexOf(b);
+      }
       if (isPruningMode(colorMode)) return a.localeCompare(b);
       return y.plots - x.plots || a.localeCompare(b);
     });
@@ -216,24 +367,213 @@ const OwnerPortfolioMap: React.FC<Props> = ({
       if (key === "~none") color = MUTED.none;
       else if (key === "~loading") color = MUTED.loading;
       else if (key === "~unavailable") color = MUTED.unavailable;
+      else if (key === "growth") color = "#16a34a";
       else if (key in RAMP) color = RAMP[key as keyof typeof RAMP];
       else color = PALETTE[paletteIndex++ % PALETTE.length];
       return { key, label: v.label, color, plots: v.plots, farmers: v.farmers.size };
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [located, colorMode, stages, stagesFailed, range]);
+  }, [located, colorMode, stages, stagesFailed, range, growthTiles, growthTilesLoading]);
+
+  // Growth mode: POST /analyze_Growth per located plot → NDVI tile overlays (same as farmer Map).
+  // Depend on plot-id key (not `located` / selectedKey) so clicks don't cancel mid-flight.
+  const growthTargetsKey = useMemo(
+    () =>
+      located
+        .map((p) => p.plot.key)
+        .sort()
+        .join("|"),
+    [located],
+  );
+  const [growthLoadProgress, setGrowthLoadProgress] = useState({ done: 0, total: 0 });
+
+  useEffect(() => {
+    if (colorMode !== "growth" || located.length === 0) {
+      if (colorMode !== "growth") {
+        setGrowthTiles({});
+        setGrowthLoadProgress({ done: 0, total: 0 });
+      }
+      setGrowthTilesLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    const endDate = new Date().toISOString().slice(0, 10);
+    const adminDirect = getGrapesAdminBaseUrl().replace(/\/+$/, "");
+    // DEV: try Vite proxy first (same as Map), then direct Railway.
+    const baseCandidates = import.meta.env.DEV
+      ? [...new Set(["/api/dev-plot", adminDirect].filter(Boolean))]
+      : [adminDirect];
+    const targetsSnapshot = located;
+    const selectedAtStart = selectedKey;
+
+    // Farm-cluster first (default zoom), then selected, then the rest.
+    const clusterCenters = densestCluster(
+      targetsSnapshot.map((p) => p.center),
+      5,
+    );
+    const inCluster = new Set(
+      targetsSnapshot
+        .filter((p) =>
+          clusterCenters.some(
+            (c) =>
+              Math.abs(c[0] - p.center[0]) < 1e-9 &&
+              Math.abs(c[1] - p.center[1]) < 1e-9,
+          ),
+        )
+        .map((p) => p.plot.key),
+    );
+    const orderedTargets = [...targetsSnapshot]
+      .sort((a, b) => {
+        const aSel = a.plot.key === selectedAtStart ? 0 : 1;
+        const bSel = b.plot.key === selectedAtStart ? 0 : 1;
+        if (aSel !== bSel) return aSel - bSel;
+        const aCl = inCluster.has(a.plot.key) ? 0 : 1;
+        const bCl = inCluster.has(b.plot.key) ? 0 : 1;
+        return aCl - bCl;
+      })
+      .slice(0, GROWTH_TILE_LIMIT);
+
+    /** Admin analyze_Growth only resolves underscore ids — one primary name per plot. */
+    const primaryGrowthName = (plot: OwnerPlotRecord): string => {
+      const raw =
+        plot.plotId ||
+        (plot.gatNumber && plot.plotNumber
+          ? `${plot.gatNumber}_${plot.plotNumber}`
+          : "") ||
+        plot.key;
+      return toBackendPlotName(String(raw));
+    };
+
+    const fetchOne = async (plot: OwnerPlotRecord): Promise<string | null> => {
+      const plotName = primaryGrowthName(plot);
+      if (!plotName || cancelled) return null;
+      const cacheKey = `growth_${plotName}_${endDate}`;
+      try {
+        const cached = getCache(cacheKey, mapLayerCacheMaxAgeMs());
+        if (cached) {
+          const url = extractGrowthTileUrl(cached);
+          if (url) return url;
+        }
+        for (const baseUrl of baseCandidates) {
+          if (cancelled) return null;
+          const controller = new AbortController();
+          const timer = window.setTimeout(
+            () => controller.abort(),
+            GROWTH_FETCH_TIMEOUT_MS,
+          );
+          try {
+            const resp = await fetch(
+              `${baseUrl}/analyze_Growth?plot_name=${encodeURIComponent(plotName)}&end_date=${endDate}&days_back=7`,
+              {
+                method: "POST",
+                mode: "cors",
+                credentials: "omit",
+                signal: controller.signal,
+                headers: {
+                  Accept: "application/json",
+                  "Content-Type": "application/json",
+                },
+              },
+            );
+            if (!resp.ok) {
+              console.warn(
+                `[OwnerPortfolioMap] analyze_Growth ${resp.status} for ${plotName} via ${baseUrl}`,
+              );
+              continue;
+            }
+            const data = await resp.json();
+            setCache(cacheKey, data);
+            const url = extractGrowthTileUrl(data);
+            if (url) return url;
+          } catch (err) {
+            if (!cancelled) {
+              console.warn(
+                "[OwnerPortfolioMap] analyze_Growth failed:",
+                plotName,
+                baseUrl,
+                err,
+              );
+            }
+          } finally {
+            window.clearTimeout(timer);
+          }
+        }
+        return null;
+      } catch (err) {
+        if (!cancelled) {
+          console.warn("[OwnerPortfolioMap] analyze_Growth failed:", plotName, err);
+        }
+        return null;
+      }
+    };
+
+    setGrowthTilesLoading(true);
+    setGrowthLoadProgress({ done: 0, total: orderedTargets.length });
+
+    (async () => {
+      const next: Record<string, string> = {};
+      let done = 0;
+      // Modest concurrency — too high triggers admin 500s; too low feels stuck.
+      const concurrency = 3;
+      try {
+        for (let i = 0; i < orderedTargets.length; i += concurrency) {
+          if (cancelled) break;
+          const batch = orderedTargets.slice(i, i + concurrency);
+          await Promise.all(
+            batch.map(async ({ plot }) => {
+              const url = await fetchOne(plot);
+              if (url) next[plot.key] = url;
+              done += 1;
+              if (!cancelled) {
+                setGrowthLoadProgress({ done, total: orderedTargets.length });
+                // Paint tiles as soon as each batch item finishes.
+                setGrowthTiles({ ...next });
+              }
+            }),
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setGrowthTiles({ ...next });
+          setGrowthTilesLoading(false);
+          setGrowthLoadProgress({
+            done: orderedTargets.length,
+            total: orderedTargets.length,
+          });
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- growthTargetsKey tracks located plot ids; ignore selectedKey churn
+  }, [colorMode, growthTargetsKey]);
 
   const colorByKey = useMemo(() => new Map(categories.map((c) => [c.key, c.color])), [categories]);
   const countUnit = isPruningMode(colorMode) ? "farmer" : "plot";
   const countOf = (c: Category) => (isPruningMode(colorMode) ? c.farmers : c.plots);
   const summary = categories.filter((c) => !c.key.startsWith("~")).slice(0, 3);
 
-  const fitPoints = useMemo(() => {
-    const subset = highlight ? located.filter((p) => plotCategory.get(p.plot.key) === highlight) : located;
-    return subset.flatMap((p) => (p.boundary && p.boundary.length ? p.boundary : [p.center]));
+  const fitSubset = useMemo(() => {
+    return highlight
+      ? located.filter((p) => plotCategory.get(p.plot.key) === highlight)
+      : located;
   }, [located, highlight, plotCategory]);
+  const fitPoints = useMemo(
+    () =>
+      fitSubset.flatMap((p) =>
+        p.boundary && p.boundary.length ? p.boundary : [p.center],
+      ),
+    [fitSubset],
+  );
+  const fitCenters = useMemo(
+    () => fitSubset.map((p) => p.center),
+    [fitSubset],
+  );
   const plotsKey = useMemo(() => located.map((p) => p.plot.key).join("|"), [located]);
-  const fitKey = `${plotsKey}:${highlight ?? ""}:${fitNonce}`;
+  const fitKey = `${plotsKey}:${highlight ?? ""}:${fitMode}:${fitNonce}`;
 
   const selected = located.find((p) => p.plot.key === selectedKey) ?? null;
   const drawPolygons = located.length <= POLYGON_LIMIT;
@@ -253,25 +593,49 @@ const OwnerPortfolioMap: React.FC<Props> = ({
       ref={wrapRef}
       className={`flex w-full flex-col gap-3 lg:absolute lg:inset-0 lg:flex-row ${isFull ? "bg-white p-3" : ""}`}
     >
-    <div className="owner-portfolio-map relative min-h-[320px] flex-1 overflow-hidden rounded-xl">
+    {/* Explicit height: % height on MapContainer fails when parent only has min-height. */}
+    <div className="owner-portfolio-map relative h-[420px] min-h-[320px] w-full flex-1 overflow-hidden rounded-xl bg-slate-200 lg:h-full">
       <MapContainer
         center={MAHARASHTRA_CENTER}
-        zoom={7}
-        minZoom={5}
-        maxZoom={20}
+        zoom={17}
+        minZoom={6}
+        maxZoom={22}
         scrollWheelZoom
-        className="h-full w-full"
+        className="absolute inset-0 z-0 h-full w-full"
         style={{ height: "100%", width: "100%", borderRadius: "inherit" }}
       >
         <TileLayer
-          url="https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}"
+          url="https://{s}.google.com/vt/lyrs=s&x={x}&y={y}&z={z}"
           attribution="© Google"
-          maxZoom={20}
+          maxZoom={22}
           maxNativeZoom={20}
+          subdomains={["mt0", "mt1", "mt2", "mt3"]}
         />
-        <FitToPlots points={fitPoints} fitKey={fitKey} />
-        <FocusPlot point={selected?.center ?? null} />
+        <FitToPlots
+          points={fitPoints}
+          centers={fitCenters}
+          fitKey={fitKey}
+          mode={selected ? "farm" : fitMode}
+        />
+        <FocusSelectedPlot
+          selectedKey={selectedKey}
+          center={selected?.center ?? null}
+          boundary={selected?.boundary ?? null}
+        />
         <ResizeOnChange />
+
+        {/* analyze_Growth NDVI rasters — Growth colour mode */}
+        {colorMode === "growth" &&
+          Object.entries(growthTiles).map(([key, url]) => (
+            <TileLayer
+              key={`growth-${key}`}
+              url={url}
+              opacity={0.72}
+              maxZoom={22}
+              minZoom={10}
+              tileSize={256}
+            />
+          ))}
 
         {ordered.map(({ plot, center, boundary }) => {
           const category = plotCategory.get(plot.key) ?? "~none";
@@ -279,17 +643,26 @@ const OwnerPortfolioMap: React.FC<Props> = ({
           const isSelected = plot.key === selectedKey;
           const dim = highlight != null && category !== highlight && !isSelected;
           const stage = stages.get(plot.plotId);
+          const hasGrowthTile = Boolean(growthTiles[plot.key]);
+          const growthMode = colorMode === "growth";
           return (
             <React.Fragment key={plot.key}>
               {drawPolygons && boundary && (
                 <Polygon
                   positions={boundary}
                   pathOptions={{
-                    color: isSelected ? "#facc15" : color,
-                    fillColor: color,
-                    fillOpacity: dim ? 0.05 : isSelected ? 0.6 : 0.45,
+                    color: isSelected ? "#facc15" : growthMode ? "#ffffff" : color,
+                    fillColor: growthMode && hasGrowthTile ? "#000000" : color,
+                    fillOpacity:
+                      growthMode && hasGrowthTile
+                        ? 0
+                        : dim
+                          ? 0.05
+                          : isSelected
+                            ? 0.6
+                            : 0.45,
                     opacity: dim ? 0.25 : 1,
-                    weight: isSelected ? 4 : 2,
+                    weight: isSelected ? 4 : growthMode ? 2.5 : 2,
                   }}
                   eventHandlers={{
                     click: () => {
@@ -352,6 +725,16 @@ const OwnerPortfolioMap: React.FC<Props> = ({
                       <div>
                         Yield {fmt(yieldOf(plot), 1, " T/acre")} · Brix {fmt(brixOf(plot), 1, "°")}
                       </div>
+                      {growthMode && (
+                        <div>
+                          Growth:{" "}
+                          {hasGrowthTile
+                            ? "NDVI tile loaded"
+                            : growthTilesLoading
+                              ? "Loading analyze_Growth…"
+                              : "No tile"}
+                        </div>
+                      )}
                     </div>
                   </Tooltip>
                 )}
@@ -391,6 +774,7 @@ const OwnerPortfolioMap: React.FC<Props> = ({
             type="button"
             onClick={() => {
               setHighlight(null);
+              setFitMode("all");
               setFitNonce((n) => n + 1);
             }}
             className="shrink-0 rounded-md bg-white/95 px-2.5 py-1 text-[11px] font-semibold text-slate-700 shadow hover:bg-white"
@@ -429,6 +813,15 @@ const OwnerPortfolioMap: React.FC<Props> = ({
               <span className="font-bold tabular-nums text-slate-900">{fmtInt(totalPlots)}</span> plots ·{" "}
               <span className="font-bold tabular-nums text-slate-900">{fmtInt(totalFarmers)}</span> farmers
             </p>
+            {colorMode === "growth" && (
+              <p className="mt-1 text-[11px] text-slate-500">
+                {growthTilesLoading
+                  ? `Loading analyze_Growth… ${growthLoadProgress.done}/${growthLoadProgress.total || "—"} (${fmtInt(Object.keys(growthTiles).length)} ready)`
+                  : Object.keys(growthTiles).length > 0
+                    ? `${fmtInt(Object.keys(growthTiles).length)} Growth NDVI tile${Object.keys(growthTiles).length === 1 ? "" : "s"}`
+                    : "No Growth tiles returned — try again or check admin API"}
+              </p>
+            )}
           </div>
           {highlight && (
             <button

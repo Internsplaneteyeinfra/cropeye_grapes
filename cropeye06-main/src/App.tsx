@@ -623,7 +623,9 @@ const App: React.FC<AppProps> = ({ userRole, onLogout }) => {
 
               {currentView === View.FarmCropStatus && <OfficerDashboard />}
 
-              {currentView === View.ManagerFarmDash && <ManagerFarmDash />}
+              {currentView === View.ManagerFarmDash && (
+                <ManagerFarmDash onBack={handleHomeClick} />
+              )}
 
                 {currentView === View.AgroDashboard && <AgroDashboard />}
                 {currentView === View.HarvestDashboard && <HarvestDashboard />}

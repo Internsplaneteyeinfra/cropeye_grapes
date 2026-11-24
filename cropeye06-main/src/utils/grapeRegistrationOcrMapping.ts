@@ -210,6 +210,42 @@ function cleanOcrValue(value: string): string {
     .trim();
 }
 
+/** Reject OCR values that are form labels (e.g. "Father's / husband's name"), not people names. */
+export function looksLikeOcrFormLabelNoise(value: string): boolean {
+  const n = value.toLowerCase().replace(/\s+/g, " ").trim();
+  if (!n) return true;
+  if (/\bif applicable\b/.test(n)) return true;
+  if (/father'?s?\s*\/?\s*husband/.test(n)) return true;
+  if (/^\/?\s*husband'?s?\s*name/.test(n)) return true;
+  if (/^father'?s?\b/.test(n) && n.length < 48) return true;
+  if (/full name of grape grower|name of grape grower|grower'?s name/.test(n)) {
+    return true;
+  }
+  if (/correspondence address|mobile number|plot number|survey/.test(n)) {
+    return true;
+  }
+  return false;
+}
+
+export function sanitizeOcrPersonName(value: string): string {
+  const cleaned = cleanOcrValue(value);
+  return looksLikeOcrFormLabelNoise(cleaned) ? "" : cleaned;
+}
+
+/** Split grower full name into first / last; drops label noise. */
+export function splitGrowerNameParts(fullName: string): {
+  firstName: string;
+  lastName: string;
+} {
+  const cleaned = sanitizeOcrPersonName(fullName);
+  if (!cleaned) return { firstName: "", lastName: "" };
+  const parts = cleaned.split(/\s+/).filter(Boolean);
+  return {
+    firstName: parts.shift() ?? "",
+    lastName: parts.join(" "),
+  };
+}
+
 function takeValueAfterBilingualLabel(value: string): string {
   const cleaned = cleanOcrValue(value);
   const bilingual = cleaned.match(
@@ -305,9 +341,13 @@ export function mapRegistrationOcrLines(
             : key === "gatNumber"
               ? extractGatNumber(rawValue)
               : rawValue;
-      if (value) {
+      const finalValue =
+        key === "fullName" || key === "relativeName"
+          ? sanitizeOcrPersonName(value)
+          : value;
+      if (finalValue) {
         result[key] = {
-          value,
+          value: finalValue,
           confidence: Math.max(0, Math.min(100, Math.round(line.confidence))),
         };
       }

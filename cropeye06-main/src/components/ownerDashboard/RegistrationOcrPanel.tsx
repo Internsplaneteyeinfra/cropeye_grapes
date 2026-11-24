@@ -14,7 +14,6 @@ import {
   looksLikeLandRecord712,
   makeGrapeRegistrationOcrDraft,
   scanGrapeRegistrationForm,
-  type RegistrationOcrFieldKey,
   type RegistrationOcrResult,
 } from "../../utils/grapeRegistrationOcr";
 import { formatOcrError } from "../../utils/ocrRuntime";
@@ -23,28 +22,17 @@ import {
   scanSoilAnalysisReport,
   soilDetailsFromOcr,
 } from "../../utils/soilAnalysisOcr";
-
-const OCR_FIELD_LABELS: Record<RegistrationOcrFieldKey, string> = {
-  fullName: "Full name of grape grower",
-  relativeName: "Father's / husband's name",
-  address: "Correspondence address",
-  mobile: "Mobile number",
-  plotLocation: "Farm / plot location",
-  gatNumber: "Survey / Gat number",
-  plotNumber: "Plot number",
-  village: "Village",
-  taluka: "Taluka",
-  district: "District",
-  state: "State",
-  pinCode: "PIN code",
-  variety: "Grape variety",
-  areaAcres: "Area (acres)",
-  plotAge: "Plot age / planting details",
-  pruningCycles: "Number of pruning cycles",
-  irrigationDetails: "Irrigation and drainage details",
-};
-
-const OCR_FIELD_KEYS = Object.keys(OCR_FIELD_LABELS) as RegistrationOcrFieldKey[];
+import { splitGrowerNameParts } from "../../utils/grapeRegistrationOcrMapping";
+import {
+  REGISTRATION_OCR_FIELD_KEYS,
+  readRegistrationOcrLang,
+  registrationOcrFieldLabel,
+  registrationOcrSoilFilenameError,
+  registrationOcrUi,
+  writeRegistrationOcrLang,
+  type RegistrationOcrLang,
+} from "../../utils/grapeRegistrationOcrI18n";
+import RegistrationOcrLangToggle from "./RegistrationOcrLangToggle";
 
 type Props = {
   /** Opens the certification / registration form after OCR review */
@@ -68,6 +56,9 @@ const RegistrationOcrPanel: React.FC<Props> = ({
 }) => {
   const showAsPanel = alwaysOpen ?? !compact;
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [lang, setLang] = useState<RegistrationOcrLang>(() =>
+    readRegistrationOcrLang(),
+  );
   const [isScanning, setIsScanning] = useState(false);
   const [progress, setProgress] = useState(0);
   const [progressMessage, setProgressMessage] = useState("");
@@ -78,6 +69,14 @@ const RegistrationOcrPanel: React.FC<Props> = ({
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
 
+  const setOcrLang = (next: RegistrationOcrLang) => {
+    setLang(next);
+    writeRegistrationOcrLang(next);
+  };
+
+  const t = (key: Parameters<typeof registrationOcrUi>[0]) =>
+    registrationOcrUi(key, lang);
+
   const handleFile = async (file?: File) => {
     if (!file) return;
     setError(null);
@@ -86,14 +85,12 @@ const RegistrationOcrPanel: React.FC<Props> = ({
     setSourceName(file.name);
     setIsScanning(true);
     setProgress(0);
-    setProgressMessage("Preparing your form…");
+    setProgressMessage(t("preparingForm"));
     try {
       // Soil lab PDFs must use Soil analysis OCR (selected farmer), not Registration OCR.
       // 7/12 land records are grower/plot documents and stay on this OCR path.
       if (/soil/i.test(file.name) && !looksLikeLandRecord712(file.name)) {
-        setError(
-          `"${file.name}" looks like a soil analysis report. Registration OCR only fills grower/plot registration fields. Select the farmer on the Owner Dashboard and use Soil analysis OCR under Water & soil — or upload the grape registration form here.`,
-        );
+        setError(registrationOcrSoilFilenameError(file.name, lang));
         return;
       }
 
@@ -102,17 +99,21 @@ const RegistrationOcrPanel: React.FC<Props> = ({
         setProgress(val);
       });
 
-      const filledReg = OCR_FIELD_KEYS.filter((k) => result[k].value.trim()).length;
+      const filledReg = REGISTRATION_OCR_FIELD_KEYS.filter((k) =>
+        result[k].value.trim(),
+      ).length;
       const landRecord = looksLikeLandRecord712(file.name);
       if (filledReg < 3 && !landRecord) {
-        setProgressMessage("Checking if this is a soil lab report…");
+        setProgressMessage(t("checkingSoil"));
         try {
           const soil = await scanSoilAnalysisReport(file, (msg, val) => {
             setProgressMessage(msg);
             setProgress(val);
           });
           const soilValues = soilDetailsFromOcr(soil);
-          const soilFilled = Object.values(soilValues).filter((v) => String(v).trim()).length;
+          const soilFilled = Object.values(soilValues).filter((v) =>
+            String(v).trim(),
+          ).length;
           const soilLike =
             soilFilled >= 2 ||
             looksLikeSoilAnalysisReport(
@@ -121,9 +122,7 @@ const RegistrationOcrPanel: React.FC<Props> = ({
                 .join(" "),
             );
           if (soilLike) {
-            setError(
-              "This file is a soil analysis report, not a grape registration form. That is why name/village fields are empty. Select the farmer → Water & soil → Upload soil report (OCR) to autofill and view NPK/pH for that farmer.",
-            );
+            setError(t("soilByContent"));
             return;
           }
         } catch {
@@ -132,9 +131,11 @@ const RegistrationOcrPanel: React.FC<Props> = ({
       }
 
       setScanResult(result);
-      const nameParts = result.fullName.value.trim().split(/\s+/).filter(Boolean);
-      setFirstName(nameParts.shift() ?? "");
-      setLastName(nameParts.join(" "));
+      const { firstName: fn, lastName: ln } = splitGrowerNameParts(
+        result.fullName.value,
+      );
+      setFirstName(fn);
+      setLastName(ln);
       setShowReview(true);
     } catch (err) {
       setError(formatOcrError(err, "form"));
@@ -151,7 +152,7 @@ const RegistrationOcrPanel: React.FC<Props> = ({
       setShowReview(false);
       onOpenRegistration?.();
     } catch {
-      setError("Could not save OCR details. Please try again.");
+      setError(t("saveOcrFailed"));
     }
   };
 
@@ -165,27 +166,15 @@ const RegistrationOcrPanel: React.FC<Props> = ({
         }
       >
         <div className={compact ? "min-w-0" : "min-w-0 flex-1"}>
-          <h4 className="flex items-center gap-2 text-sm font-bold text-blue-900">
-            <ScanLine className="h-4 w-4 shrink-0 text-blue-600" />
-            {compact
-              ? "Upload & scan grape form"
-              : "OCR: Upload Farmer Form & Auto-Fill"}
-          </h4>
+          <div className="flex flex-wrap items-center gap-2">
+            <h4 className="flex items-center gap-2 text-sm font-bold text-blue-900">
+              <ScanLine className="h-4 w-4 shrink-0 text-blue-600" />
+              {compact ? t("panelTitleCompact") : t("panelTitle")}
+            </h4>
+            <RegistrationOcrLangToggle lang={lang} onChange={setOcrLang} />
+          </div>
           <p className="mt-0.5 text-xs text-blue-700">
-            {compact ? (
-              <>
-                Upload a <b>grape registration / GrapeNet form</b> or a <b>7/12 land
-                record</b>. Review extracted grower, contact, location, plot, variety,
-                and irrigation — then use the Registration card to open Review
-                Registration. Scanned in your browser.
-              </>
-            ) : (
-              <>
-                Upload a completed GrapeNet registration form or 7/12 land record
-                (PDF or image) to auto-populate registration fields. Scanned in your
-                browser — no data is sent to a server.
-              </>
-            )}
+            {compact ? t("panelHintCompact") : t("panelHint")}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -212,7 +201,7 @@ const RegistrationOcrPanel: React.FC<Props> = ({
             ) : (
               <Upload className="h-3.5 w-3.5" />
             )}
-            {isScanning ? "Scanning Form…" : "Upload & Scan Form"}
+            {isScanning ? t("scanning") : t("uploadScan")}
           </button>
           {scanResult && (
             <button
@@ -221,7 +210,7 @@ const RegistrationOcrPanel: React.FC<Props> = ({
               className="inline-flex items-center gap-1.5 rounded-lg border border-blue-500 bg-white px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-50"
             >
               <Eye className="h-3.5 w-3.5" />
-              {compact ? "Review registration OCR" : "Review OCR Results"}
+              {compact ? t("reviewResultsCompact") : t("reviewResults")}
             </button>
           )}
           {onOpenRegistration && !compact && (
@@ -231,7 +220,7 @@ const RegistrationOcrPanel: React.FC<Props> = ({
               className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-700 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-50"
             >
               <FileCheck2 className="h-3.5 w-3.5" />
-              Open Registration
+              {t("openRegistration")}
             </button>
           )}
         </div>
@@ -264,7 +253,7 @@ const RegistrationOcrPanel: React.FC<Props> = ({
         <div className="mt-2 flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
           <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
           <span>
-            <b>Form scanned from:</b> {sourceName} — review results, then open registration.
+            <b>{t("scannedFrom")}:</b> {sourceName} — {t("scannedFromHint")}
           </span>
         </div>
       )}
@@ -284,9 +273,7 @@ const RegistrationOcrPanel: React.FC<Props> = ({
           className={`rounded-xl border border-blue-200 bg-blue-50/60 ${compact ? "p-3" : "p-4"}`}
         >
           <summary className="cursor-pointer text-sm font-semibold text-blue-900">
-            {compact
-              ? "Review registration OCR"
-              : "OCR: Upload a registration form to auto-fill details"}
+            {compact ? t("summaryOpenCompact") : t("summaryOpen")}
           </summary>
           {panelBody}
         </details>
@@ -303,75 +290,113 @@ const RegistrationOcrPanel: React.FC<Props> = ({
           <section
             role="dialog"
             aria-modal="true"
-            aria-label="OCR review"
+            aria-label={t("reviewTitle")}
             className="relative max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-4 shadow-xl sm:p-6"
           >
             <div className="mb-3 flex items-start justify-between gap-3">
-              <div>
+              <div className="min-w-0">
                 <h3 className="text-sm font-bold text-slate-900">
-                  {compact ? "Registration OCR review" : "OCR review"}
+                  {compact ? t("reviewTitleCompact") : t("reviewTitle")}
                 </h3>
                 <p className="text-xs text-slate-500">
-                  {sourceName} · scanned in this browser
+                  {sourceName} · {t("scannedInBrowser")}
                 </p>
               </div>
-              <button
-                type="button"
-                aria-label="Close OCR review"
-                onClick={() => setShowReview(false)}
-                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="mb-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <label className="block text-xs">
-                <span className="font-medium text-slate-600">First name</span>
-                <input
-                  type="text"
-                  value={firstName}
-                  onChange={(e) => setFirstName(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
-                />
-              </label>
-              <label className="block text-xs">
-                <span className="font-medium text-slate-600">Last name</span>
-                <input
-                  type="text"
-                  value={lastName}
-                  onChange={(e) => setLastName(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
-                />
-              </label>
-            </div>
-
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              {OCR_FIELD_KEYS.filter((k) => k !== "fullName").map((key) => (
-                <label
-                  key={key}
-                  className={`block text-xs ${
-                    key === "address" || key === "plotLocation" ? "sm:col-span-2" : ""
-                  }`}
+              <div className="flex shrink-0 items-center gap-1.5">
+                <RegistrationOcrLangToggle lang={lang} onChange={setOcrLang} />
+                <button
+                  type="button"
+                  aria-label={t("close")}
+                  onClick={() => setShowReview(false)}
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 text-slate-500 hover:bg-slate-100"
                 >
-                  <span className="font-medium text-slate-600">{OCR_FIELD_LABELS[key]}</span>
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="mb-3">
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  {t("firstName")} / {t("lastName")}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFirstName("");
+                    setLastName("");
+                    setScanResult((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            fullName: { ...prev.fullName, value: "", manual: true },
+                          }
+                        : prev,
+                    );
+                  }}
+                  className="inline-flex h-6 items-center rounded-md border border-slate-300 bg-white px-2 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
+                >
+                  {t("clearNames")}
+                </button>
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <label className="block text-xs">
+                  <span className="font-medium text-slate-600">{t("firstName")}</span>
                   <input
                     type="text"
-                    value={scanResult[key].value}
-                    onChange={(e) =>
-                      setScanResult((prev) =>
-                        prev
-                          ? {
-                              ...prev,
-                              [key]: { ...prev[key], value: e.target.value, manual: true },
-                            }
-                          : prev,
-                      )
-                    }
+                    value={firstName}
+                    onChange={(e) => setFirstName(e.target.value)}
                     className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
                   />
                 </label>
-              ))}
+                <label className="block text-xs">
+                  <span className="font-medium text-slate-600">{t("lastName")}</span>
+                  <input
+                    type="text"
+                    value={lastName}
+                    onChange={(e) => setLastName(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {REGISTRATION_OCR_FIELD_KEYS.filter((k) => k !== "fullName").map(
+                (key) => (
+                  <label
+                    key={key}
+                    className={`block text-xs ${
+                      key === "address" || key === "plotLocation"
+                        ? "sm:col-span-2"
+                        : ""
+                    }`}
+                  >
+                    <span className="font-medium text-slate-600">
+                      {registrationOcrFieldLabel(key, lang)}
+                    </span>
+                    <input
+                      type="text"
+                      value={scanResult[key].value}
+                      onChange={(e) =>
+                        setScanResult((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                [key]: {
+                                  ...prev[key],
+                                  value: e.target.value,
+                                  manual: true,
+                                },
+                              }
+                            : prev,
+                        )
+                      }
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                    />
+                  </label>
+                ),
+              )}
             </div>
 
             <div className="mt-4 flex flex-wrap justify-end gap-2">
@@ -380,7 +405,7 @@ const RegistrationOcrPanel: React.FC<Props> = ({
                 onClick={() => setShowReview(false)}
                 className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700"
               >
-                Close
+                {t("close")}
               </button>
               <button
                 type="button"
@@ -388,7 +413,7 @@ const RegistrationOcrPanel: React.FC<Props> = ({
                 className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800"
               >
                 <CheckCircle2 className="h-3.5 w-3.5" />
-                {onOpenRegistration ? "Apply & Open Registration" : "Save for Review"}
+                {onOpenRegistration ? t("applyOpen") : t("saveReview")}
               </button>
             </div>
           </section>

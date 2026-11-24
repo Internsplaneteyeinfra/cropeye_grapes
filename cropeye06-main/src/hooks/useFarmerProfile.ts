@@ -1,6 +1,12 @@
 import { useState, useEffect } from 'react';
 import { getFarmerProfile, getFarmerMyProfile } from '../api';
-import { getAuthToken, isValidToken, getUserRole } from '../utils/auth';
+import {
+  getAuthToken,
+  isValidToken,
+  getUserRole,
+  isFarmerRole,
+  isStaffRole,
+} from '../utils/auth';
 import { useAppContext } from '../context/AppContext';
 import { getBackendApiBaseUrl } from '../utils/serviceUrls';
 import { getGatewayLoginUrl } from '../utils/gatewayAuth';
@@ -335,6 +341,11 @@ async function loadFarmerMyProfile(
   setCached: (key: string, value: any) => void,
   forceRefresh = false,
 ): Promise<void> {
+  if (isStaffRole(getUserRole())) {
+    setSharedProfileState({ profile: null, loading: false, error: null });
+    return;
+  }
+
   setSharedProfileState({ loading: true, error: null });
 
   try {
@@ -411,6 +422,16 @@ async function loadFarmerMyProfile(
           : 'Farmer profile loaded but no plots linked. Add a plot or check /farms/my-profile/.',
     });
   } catch (err: any) {
+    // Staff accounts must never hit farmer-only endpoints — stay quiet.
+    if (err?.code === 'NOT_FARMER' || (err?.isSilent && err?.response?.status === 403)) {
+      setSharedProfileState({ profile: null, loading: false, error: null });
+      return;
+    }
+    if (isStaffRole(getUserRole())) {
+      setSharedProfileState({ profile: null, loading: false, error: null });
+      return;
+    }
+
     try {
       const fallback = await getFarmerProfile();
       const normalizedFallback = normalizeFarmerProfile(fallback);
@@ -427,14 +448,13 @@ async function loadFarmerMyProfile(
       // ignore
     }
 
-    const userRole = String(getUserRole() || '').toLowerCase();
     if (err.response?.status === 401 || err.response?.status === 403 || err.code === 'NO_AUTH_TOKEN') {
       setSharedProfileState({
         profile: null,
         loading: false,
         error:
           err.message ||
-          (userRole === 'farmer'
+          (isFarmerRole(getUserRole())
             ? `Session expired or missing token. Log in again at ${getGatewayLoginUrl()}`
             : 'Log in again via gateway'),
       });
@@ -503,8 +523,15 @@ export const useFarmerProfile = () => {
   useEffect(() => {
     const tryLoad = () => {
       const token = getAuthToken();
-      const userRole = String(getUserRole() || '').toLowerCase();
-      if (token && isValidToken(token) && userRole === 'farmer') {
+      if (!token || !isValidToken(token)) return false;
+
+      // Never call farmer-only /farms/my-profile/ for manager / FO / owner.
+      if (isStaffRole(getUserRole())) {
+        setSharedProfileState({ profile: null, loading: false, error: null });
+        return true;
+      }
+
+      if (isFarmerRole(getUserRole())) {
         if (!shared.started || !shared.profile) {
           shared.started = true;
           void loadFarmerMyProfile(getCached, setCached);
@@ -516,16 +543,18 @@ export const useFarmerProfile = () => {
 
     if (tryLoad()) return;
 
-    // Role/token often arrive a tick after gateway redirect bootstrap
+    // Role/token often arrive a tick after gateway redirect bootstrap.
+    // Only retry while role is still unknown — never for staff.
     setSharedProfileState({ loading: false, error: null, profile: null });
     const t1 = window.setTimeout(() => {
-      if (!tryLoad() && !shared.profile) {
-        const token = getAuthToken();
-        if (token && isValidToken(token)) {
-          // Farmer dashboard can mount before role key is written — still try
-          shared.started = true;
-          void loadFarmerMyProfile(getCached, setCached);
-        }
+      if (tryLoad() || shared.profile) return;
+      if (isStaffRole(getUserRole())) return;
+      const token = getAuthToken();
+      const role = String(getUserRole() || '').trim();
+      // Role not written yet (farmer bootstrap) — try once; staff guard in API will soft-fail.
+      if (token && isValidToken(token) && !role) {
+        shared.started = true;
+        void loadFarmerMyProfile(getCached, setCached);
       }
     }, 500);
     const t2 = window.setTimeout(() => tryLoad(), 1500);

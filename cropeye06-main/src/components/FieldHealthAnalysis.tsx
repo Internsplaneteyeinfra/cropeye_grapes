@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from "react";
+import React, { useState, useEffect, useRef, memo } from "react";
 import "./FieldHealthAnalysis.css";
 
 interface FieldHealthAnalysisProps {
@@ -60,7 +60,7 @@ const FIELD_SCORE_COUNT_DURATION_MS = 1500;
 export const FIELD_SCORE_ANIMATION_COMPLETE_MS =
   FIELD_SCORE_START_DELAY_MS + FIELD_SCORE_COUNT_DURATION_MS + 120;
 
-export const FieldHealthAnalysis: React.FC<FieldHealthAnalysisProps> = ({
+const FieldHealthAnalysisInner: React.FC<FieldHealthAnalysisProps> = ({
   fieldAnalysisData,
   loading = false,
 }) => {
@@ -68,9 +68,32 @@ export const FieldHealthAnalysis: React.FC<FieldHealthAnalysisProps> = ({
   const [arcProgress, setArcProgress] = useState(0);
   const [reveal, setReveal] = useState(false);
   const animFrameRef = useRef<number | null>(null);
+  const lastAnimatedKeyRef = useRef<string | null>(null);
   const targetPercent = fieldAnalysisData?.overallHealth ?? 0;
+  const plotKey = fieldAnalysisData
+    ? `${fieldAnalysisData.plotName}:${Number(fieldAnalysisData.overallHealth).toFixed(2)}`
+    : null;
 
-  const runScoreAnimation = useCallback((to: number) => {
+  useEffect(() => {
+    // Keep last score while soft-refreshing — never reset during Month tab / sibling updates.
+    if (loading && !fieldAnalysisData) {
+      setReveal(false);
+      setDisplayPercent(0);
+      setArcProgress(0);
+      return;
+    }
+    if (!fieldAnalysisData || !plotKey) return;
+
+    // Same plot + score: snap to final value, no pulse / count-up restart.
+    if (lastAnimatedKeyRef.current === plotKey) {
+      setReveal(true);
+      setDisplayPercent(targetPercent);
+      setArcProgress(targetPercent);
+      return;
+    }
+
+    lastAnimatedKeyRef.current = plotKey;
+
     if (animFrameRef.current != null) {
       cancelAnimationFrame(animFrameRef.current);
     }
@@ -86,14 +109,14 @@ export const FieldHealthAnalysis: React.FC<FieldHealthAnalysisProps> = ({
       const tick = (now: number) => {
         const t = Math.min(1, (now - start) / duration);
         const eased = 1 - Math.pow(1 - t, 3);
-        const value = to * eased;
+        const value = targetPercent * eased;
         setDisplayPercent(value);
         setArcProgress(value);
         if (t < 1) {
           animFrameRef.current = requestAnimationFrame(tick);
         } else {
-          setDisplayPercent(to);
-          setArcProgress(to);
+          setDisplayPercent(targetPercent);
+          setArcProgress(targetPercent);
         }
       };
       animFrameRef.current = requestAnimationFrame(tick);
@@ -105,17 +128,7 @@ export const FieldHealthAnalysis: React.FC<FieldHealthAnalysisProps> = ({
         cancelAnimationFrame(animFrameRef.current);
       }
     };
-  }, []);
-
-  useEffect(() => {
-    if (loading || !fieldAnalysisData) {
-      setReveal(false);
-      setDisplayPercent(0);
-      setArcProgress(0);
-      return;
-    }
-    return runScoreAnimation(targetPercent);
-  }, [loading, fieldAnalysisData, targetPercent, runScoreAnimation]);
+  }, [loading, fieldAnalysisData, plotKey, targetPercent]);
 
   const computedStatus = getStatusLabel(targetPercent);
   const colors = getHealthColors(targetPercent);
@@ -132,8 +145,8 @@ export const FieldHealthAnalysis: React.FC<FieldHealthAnalysisProps> = ({
     <div className="card field-score-card h-full flex flex-col min-h-[300px] overflow-hidden rounded-2xl bg-white shadow-md border border-gray-100">
       <div className="field-score-header shrink-0 px-3 py-2.5 text-center border-b border-gray-100">
         <h2 className="text-sm font-semibold text-green-700">Field Score</h2>
-        {fieldAnalysisData && !loading && (
-          <p className="text-xs text-gray-600 mt-0.5 font-medium field-score-plot-fade">
+        {fieldAnalysisData && (
+          <p className="text-xs text-gray-600 mt-0.5 font-medium">
             PlotID : {fieldAnalysisData.plotName}
           </p>
         )}
@@ -144,9 +157,9 @@ export const FieldHealthAnalysis: React.FC<FieldHealthAnalysisProps> = ({
         <div className="absolute inset-0 bg-white/50 pointer-events-none" />
 
         <div className="relative z-10 h-full flex flex-col">
-          {loading ? (
+          {loading && !fieldAnalysisData ? (
             <div
-              className="flex-1 flex items-center justify-center py-10 field-score-loading"
+              className="flex-1 flex items-center justify-center py-10"
               aria-label="Field score is loading"
               aria-busy="true"
             >
@@ -229,3 +242,23 @@ export const FieldHealthAnalysis: React.FC<FieldHealthAnalysisProps> = ({
     </div>
   );
 };
+
+/** Skip re-renders when Month tab / soil-moisture appState updates don't change the score. */
+export const FieldHealthAnalysis = memo(
+  FieldHealthAnalysisInner,
+  (prev, next) => {
+    if (prev.loading !== next.loading) return false;
+    const a = prev.fieldAnalysisData;
+    const b = next.fieldAnalysisData;
+    if (a === b) return true;
+    if (!a || !b) return false;
+    return (
+      a.plotName === b.plotName &&
+      a.overallHealth === b.overallHealth &&
+      a.healthStatus === b.healthStatus &&
+      a.statistics?.mean === b.statistics?.mean
+    );
+  },
+);
+
+export default FieldHealthAnalysis;

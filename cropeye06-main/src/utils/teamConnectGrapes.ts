@@ -3,6 +3,8 @@
  * Used by Owner + Manager Harvest Planning dashboards.
  */
 
+import { pickGrapeVariety, varietyCandidatesFromRow } from "./grapeVarieties";
+
 export type TeamConnectGrapesFilterOptions = {
   regions: string[];
   representatives: { id: number | string; label: string }[];
@@ -52,12 +54,16 @@ export function normalizeTeamConnectGrapesOfficers(data: unknown): {
     const plotsArr = asArray(farmer?.plots);
     const plot = plotObj || plotsArr[0] || null;
 
+    const resolvedVariety = pickGrapeVariety(
+      ...varietyCandidatesFromRow(farmer),
+      ...varietyCandidatesFromRow(plot),
+    );
     const farmRow = {
       id: farmer?.id,
       plantation_date: farmer?.plantation_date,
-      variety: farmer?.variety_display || farmer?.variety || farmer?.crop_variety,
-      grafted_variety: farmer?.variety_display || farmer?.variety,
-      crop_variety: farmer?.crop_variety || farmer?.variety,
+      variety: resolvedVariety || farmer?.variety_display || farmer?.variety || farmer?.crop_variety,
+      grafted_variety: farmer?.variety_display || farmer?.variety || resolvedVariety,
+      crop_variety: farmer?.crop_variety || farmer?.variety || resolvedVariety,
       plantation_type:
         farmer?.plantation_type_display ||
         farmer?.plantation_type ||

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { FileText, FlaskConical, Loader2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2, FileText, FlaskConical, Loader2 } from "lucide-react";
 import { addSoilReport, getSoilReports } from "../../api";
 import {
   loadFarmerSoilOcrRecord,
@@ -20,6 +20,7 @@ type Props = {
   farmIds?: number[];
   village?: string | null;
   gatNumber?: string | null;
+  className?: string;
 };
 
 const LABELS: { key: keyof SoilMap; label: string }[] = [
@@ -72,6 +73,18 @@ function normalizeRows(data: unknown): Record<string, unknown>[] {
   return [];
 }
 
+function apiErrorMessage(err: unknown): string {
+  if (err && typeof err === "object" && "response" in err) {
+    const response = (err as { response?: { status?: number; data?: { detail?: string; message?: string } } })
+      .response;
+    const detail = response?.data?.detail || response?.data?.message;
+    if (detail) return String(detail);
+    if (response?.status) return `Soil API error (${response.status})`;
+  }
+  if (err instanceof Error) return err.message;
+  return "Could not reach soil reports API.";
+}
+
 /**
  * Owner view: soil from FO registration API + local OCR, with Owner re-scan for this farmer.
  */
@@ -82,6 +95,7 @@ const OwnerFarmerSoilOcrCard: React.FC<Props> = ({
   farmIds,
   village,
   gatNumber,
+  className = "",
 }) => {
   const ids = useMemo(() => {
     const set = new Set<number>();
@@ -97,6 +111,8 @@ const OwnerFarmerSoilOcrCard: React.FC<Props> = ({
   const [apiFarmId, setApiFarmId] = useState<number | null>(null);
   const [apiLoading, setApiLoading] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
+  const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const [saveOk, setSaveOk] = useState<boolean | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
 
   useEffect(() => {
@@ -132,9 +148,7 @@ const OwnerFarmerSoilOcrCard: React.FC<Props> = ({
     } catch (err: unknown) {
       setApiSoil(null);
       setApiFarmId(null);
-      setApiError(
-        err instanceof Error ? err.message : "Could not load soil report from server.",
-      );
+      setApiError(apiErrorMessage(err));
     } finally {
       setApiLoading(false);
     }
@@ -152,6 +166,66 @@ const OwnerFarmerSoilOcrCard: React.FC<Props> = ({
   const displayVillage = localRecord?.village || village || "";
   const displayGat = localRecord?.gatNumber || gatNumber || "";
 
+  const workingStatus = useMemo(() => {
+    if (!phone?.trim() && ids.length === 0) {
+      return {
+        label: "Not ready",
+        detail: "Select a farmer with at least one registered plot.",
+        tone: "slate" as const,
+      };
+    }
+    if (apiLoading) {
+      return {
+        label: "Checking…",
+        detail: ids.length
+          ? `Loading /api/soil-reports/ for farm ${ids.join(", ")}`
+          : "Checking local soil cache…",
+        tone: "blue" as const,
+      };
+    }
+    if (apiError) {
+      return {
+        label: "API not working",
+        detail: apiError,
+        tone: "red" as const,
+      };
+    }
+    if (apiSoil && hasAnySoil(apiSoil)) {
+      return {
+        label: "Working",
+        detail: `Soil report loaded from API (farm #${apiFarmId}).`,
+        tone: "emerald" as const,
+      };
+    }
+    if (soil && hasAnySoil(soil)) {
+      return {
+        label: "Local only",
+        detail: ids.length
+          ? "Values are on this device; API has no saved report yet for this farm."
+          : "Values are on this device only (no farm ID to save to API).",
+        tone: "amber" as const,
+      };
+    }
+    return {
+      label: "No report yet",
+      detail: ids.length
+        ? `API reachable for farm ${ids.join(", ")} — upload a soil PDF to fill values.`
+        : "Upload a soil PDF after selecting a farmer/plot.",
+      tone: "slate" as const,
+    };
+  }, [phone, ids, apiLoading, apiError, apiSoil, apiFarmId, soil]);
+
+  const statusClass =
+    workingStatus.tone === "emerald"
+      ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+      : workingStatus.tone === "amber"
+        ? "border-amber-200 bg-amber-50 text-amber-950"
+        : workingStatus.tone === "red"
+          ? "border-red-200 bg-red-50 text-red-900"
+          : workingStatus.tone === "blue"
+            ? "border-blue-200 bg-blue-50 text-blue-900"
+            : "border-slate-200 bg-slate-50 text-slate-700";
+
   const persistOcr = async (payload: {
     soil: SoilMap;
     farmerName?: string;
@@ -160,6 +234,8 @@ const OwnerFarmerSoilOcrCard: React.FC<Props> = ({
     gatNumber?: string;
     sourceName: string;
   }) => {
+    setSaveMessage(null);
+    setSaveOk(null);
     const phoneKey = (payload.mobile || phone || "").replace(/\D/g, "");
     if (phoneKey.length >= 10) {
       saveFarmerSoilOcrRecord({
@@ -174,41 +250,93 @@ const OwnerFarmerSoilOcrCard: React.FC<Props> = ({
       });
     }
 
-    // Also push to backend when we know the farm (same path FO registration uses)
     const targetFarm = ids[0];
     if (targetFarm != null) {
       try {
         const body = createSoilReportPayload(targetFarm, payload.soil);
-        if (body) await addSoilReport(body);
-      } catch {
-        /* local save still works */
+        if (body) {
+          await addSoilReport(body);
+          setSaveOk(true);
+          setSaveMessage(`Saved to /api/soil-reports/ for farm #${targetFarm}.`);
+        } else {
+          setSaveOk(false);
+          setSaveMessage("OCR had no numeric soil fields to POST.");
+        }
+      } catch (err) {
+        setSaveOk(false);
+        setSaveMessage(`Local OCR saved, but API save failed: ${apiErrorMessage(err)}`);
       }
+    } else {
+      setSaveOk(false);
+      setSaveMessage("Local OCR saved only — select a plot with a farm ID to save on the server.");
     }
     setReloadToken((n) => n + 1);
   };
 
   if (!phone?.trim() && ids.length === 0) {
     return (
-      <div className="mt-4 rounded-xl border border-dashed border-slate-200 bg-slate-50/80 px-4 py-3 text-xs text-slate-500">
+      <div
+        className={`rounded-xl border border-dashed border-slate-200 bg-slate-50/80 px-4 py-3 text-xs text-slate-500 ${className}`}
+        data-testid="owner-farmer-soil-ocr"
+      >
+        <div className={`mb-2 inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${statusClass}`}>
+          <AlertTriangle className="h-3 w-3" />
+          {workingStatus.label}
+        </div>
         <p className="flex items-center gap-2 font-medium text-slate-600">
           <FlaskConical className="h-3.5 w-3.5" />
           Soil analysis report
         </p>
         <p className="mt-1">
-          Select a farmer (district → taluka → farmer) to load their soil report. Do not use
-          Registration OCR for soil PDFs — that form is for grape registration only.
+          Select a farmer who already has at least one registered plot. Then you can scan their
+          soil lab PDF here and see NPK/pH for that farmer. Do not use Registration OCR for soil
+          PDFs.
         </p>
       </div>
     );
   }
 
   return (
-    <div className="mt-4 space-y-3" data-testid="owner-farmer-soil-ocr">
+    <div className={`space-y-3 ${className}`} data-testid="owner-farmer-soil-ocr">
+      <div className={`rounded-lg border px-3 py-2 text-xs ${statusClass}`}>
+        <p className="flex items-center gap-1.5 font-semibold">
+          {workingStatus.tone === "emerald" ? (
+            <CheckCircle2 className="h-3.5 w-3.5" />
+          ) : workingStatus.tone === "blue" ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : workingStatus.tone === "red" || workingStatus.tone === "amber" ? (
+            <AlertTriangle className="h-3.5 w-3.5" />
+          ) : (
+            <FlaskConical className="h-3.5 w-3.5" />
+          )}
+          Soil report status: {workingStatus.label}
+        </p>
+        <p className="mt-0.5 opacity-90">{workingStatus.detail}</p>
+        {farmerName?.trim() && (
+          <p className="mt-1 opacity-80">
+            Farmer: {farmerName.trim()}
+            {ids.length ? ` · farm ${ids.join(", ")}` : ""}
+          </p>
+        )}
+      </div>
+
       <SoilAnalysisOcrPanel
         onApplied={(payload) => {
           void persistOcr(payload);
         }}
       />
+
+      {saveMessage && (
+        <div
+          className={`rounded-lg border px-3 py-2 text-xs ${
+            saveOk
+              ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+              : "border-amber-200 bg-amber-50 text-amber-950"
+          }`}
+        >
+          {saveMessage}
+        </div>
+      )}
 
       {apiLoading && !soil && (
         <div className="flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50/80 px-4 py-3 sm:px-5">
@@ -231,9 +359,8 @@ const OwnerFarmerSoilOcrCard: React.FC<Props> = ({
               No soil values for {farmerName?.trim() || "this farmer"} yet
             </p>
             <p className="mt-1 text-xs leading-5 text-slate-600">
-              If the field officer already submitted a soil report, it is stored on the farm API by
-              farm ID{ids.length ? ` (trying ${ids.join(", ")})` : ""}. Upload the soil lab PDF
-              above with <b>Upload &amp; Autofill</b> — not Registration OCR.
+              Upload the soil lab PDF with <b>Upload &amp; Autofill</b>. Values are checked against
+              `/api/soil-reports/` for this farm.
             </p>
             {apiError && <p className="mt-1 text-xs leading-5 text-amber-700">{apiError}</p>}
           </div>

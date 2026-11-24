@@ -1,6 +1,10 @@
 import React, { useMemo } from "react";
 import { Activity, Loader2, Target, Trophy, Users } from "lucide-react";
-import { useCanopyVigour } from "../../hooks/useCanopyVigour";
+import {
+  useCanopyVigour,
+  useCanopyVigourAverage,
+} from "../../hooks/useCanopyVigour";
+import { useGrapesSummaryAverages } from "../../hooks/useGrapesSummaryAverages";
 import { vigourToBarRows } from "../../utils/canopyVigour";
 import { plotFarmerKey } from "./OwnerScopeSelector";
 import type { OwnerPlotRecord } from "../../utils/ownerPortfolio";
@@ -102,7 +106,22 @@ type Props = {
 const OwnerScopePerformance: React.FC<Props> = ({ plots, scopeLabel, selectedPlot, loading }) => {
   const yieldSpread = useMemo(() => spread(plots.map((p) => p.agro?.yieldTPerAcre)), [plots]);
   const biomassSpread = useMemo(() => spread(plots.map((p) => p.agro?.biomass)), [plots]);
-  const vigour = useCanopyVigour(selectedPlot?.plotId ?? null);
+  /** Industry AVG from GET /grapes/summary (biomass + expected_yield). */
+  const summaryAvg = useGrapesSummaryAverages(true);
+  const yieldMean =
+    summaryAvg.data?.yieldTPerAcre ?? yieldSpread?.mean ?? null;
+  const biomassMean =
+    summaryAvg.data?.biomassTPerAcre ?? biomassSpread?.mean ?? null;
+  const yieldFromSummary = summaryAvg.data?.yieldTPerAcre != null;
+  const biomassFromSummary = summaryAvg.data?.biomassTPerAcre != null;
+
+  /** Per-plot vigour when a plot is selected; otherwise portfolio average API. */
+  const vigourPlot = selectedPlot;
+  const plotVigour = useCanopyVigour(vigourPlot?.plotId ?? null);
+  const avgVigour = useCanopyVigourAverage(!selectedPlot);
+  const vigour = selectedPlot
+    ? plotVigour
+    : { data: avgVigour.data, loading: avgVigour.loading, error: avgVigour.error };
 
   const topFarmers = useMemo(() => {
     const byFarmer = new Map<string, { name: string; plots: number; yields: number[] }>();
@@ -122,44 +141,100 @@ const OwnerScopePerformance: React.FC<Props> = ({ plots, scopeLabel, selectedPlo
   }, [plots]);
 
   const ratio =
-    yieldSpread && biomassSpread && biomassSpread.mean > 0 ? yieldSpread.mean / biomassSpread.mean : null;
+    yieldMean != null && biomassMean != null && biomassMean > 0
+      ? yieldMean / biomassMean
+      : null;
 
   const waiting = (message: string) => (
     <div className="flex h-[190px] flex-col items-center justify-center gap-2 text-center text-sm text-slate-500">
-      {loading && <Loader2 className="h-5 w-5 animate-spin text-emerald-600" />}
-      {loading ? "Loading satellite statistics…" : message}
+      {(loading || summaryAvg.loading) && (
+        <Loader2 className="h-5 w-5 animate-spin text-emerald-600" />
+      )}
+      {loading || summaryAvg.loading
+        ? "Loading grapes summary averages…"
+        : message}
     </div>
   );
 
   return (
+    <div className="space-y-3" data-testid="owner-scope-averages">
+      <div>
+        <h3 className="text-base font-semibold text-slate-900">Averages</h3>
+        <p className="text-xs text-slate-500">
+          Yield &amp; biomass from /grapes/summary · canopy vigour for {scopeLabel}
+          {!selectedPlot ? " · canopy portfolio average" : ""}
+        </p>
+      </div>
     <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
       <Card>
-        <CardTitle icon={<Target className="h-5 w-5" />} title="Grapes Yield Projection" subtitle={scopeLabel} />
-        {yieldSpread ? (
+        <CardTitle
+          icon={<Target className="h-5 w-5" />}
+          title="Grapes Yield Projection"
+          subtitle={
+            yieldFromSummary
+              ? `Summary AVG · ${summaryAvg.data?.totalPlots ?? "—"} plots`
+              : `Avg · ${scopeLabel}`
+          }
+        />
+        {yieldMean != null ? (
           <div className="flex flex-col items-center">
             <p className="text-3xl font-bold tabular-nums text-slate-900">
-              {fmt(yieldSpread.mean, 1)} <span className="text-sm font-semibold text-slate-500">T/acre</span>
+              {fmt(yieldMean, 1)} <span className="text-sm font-semibold text-slate-500">T/acre</span>
             </p>
-            <Gauge value={yieldSpread.mean} max={gaugeMax(yieldSpread.max)} color="#f97316" caption="Grapes Yield Forecast" />
-            <SpreadLegend s={yieldSpread} unit="T/acre" />
-            <p className="mt-2 text-[11px] text-slate-500">
-              Across {yieldSpread.count} plot{yieldSpread.count === 1 ? "" : "s"} with a satellite yield estimate
-            </p>
+            <Gauge
+              value={yieldMean}
+              max={gaugeMax(yieldSpread?.max ?? yieldMean)}
+              color="#f97316"
+              caption="Grapes Yield Forecast"
+            />
+            {yieldSpread && !yieldFromSummary ? (
+              <SpreadLegend s={yieldSpread} unit="T/acre" />
+            ) : (
+              <p className="mt-2 text-[11px] text-slate-500">
+                {yieldFromSummary
+                  ? "Industry average from GET /grapes/summary (expected_yield)"
+                  : `Across ${yieldSpread?.count ?? 0} plot(s) with a satellite yield estimate`}
+              </p>
+            )}
           </div>
         ) : (
-          waiting("No satellite yield estimate for plots in this selection.")
+          waiting(
+            summaryAvg.error ??
+              "No grapes summary yield average available yet.",
+          )
         )}
       </Card>
 
       <Card>
-        <CardTitle icon={<Activity className="h-5 w-5" />} title="Biomass Performance" subtitle={scopeLabel} />
-        {biomassSpread ? (
+        <CardTitle
+          icon={<Activity className="h-5 w-5" />}
+          title="Biomass Performance"
+          subtitle={
+            biomassFromSummary
+              ? `Summary AVG · ${summaryAvg.data?.totalPlots ?? "—"} plots`
+              : `Avg · ${scopeLabel}`
+          }
+        />
+        {biomassMean != null ? (
           <div className="flex flex-col items-center">
             <p className="text-3xl font-bold tabular-nums text-slate-900">
-              {fmt(biomassSpread.mean, 1)} <span className="text-sm font-semibold text-slate-500">T/acre</span>
+              {fmt(biomassMean, 2)} <span className="text-sm font-semibold text-slate-500">T/acre</span>
             </p>
-            <Gauge value={biomassSpread.mean} max={gaugeMax(biomassSpread.max)} color="#eab308" caption="Biomass Forecast" />
-            <SpreadLegend s={biomassSpread} unit="T/acre" />
+            <Gauge
+              value={biomassMean}
+              max={gaugeMax(biomassSpread?.max ?? biomassMean)}
+              color="#eab308"
+              caption="Biomass Forecast"
+            />
+            {biomassSpread && !biomassFromSummary ? (
+              <SpreadLegend s={biomassSpread} unit="T/acre" />
+            ) : (
+              <p className="mt-2 text-[11px] text-slate-500">
+                {biomassFromSummary
+                  ? "Industry average from GET /grapes/summary (biomass)"
+                  : "No summary biomass yet — showing plot agroStats when available."}
+              </p>
+            )}
             {ratio != null && (
               <p className="mt-3 w-full rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
                 Yield vs biomass ratio: <b className="text-slate-900">{ratio.toFixed(2)}</b> — higher means more
@@ -168,7 +243,10 @@ const OwnerScopePerformance: React.FC<Props> = ({ plots, scopeLabel, selectedPlo
             )}
           </div>
         ) : (
-          waiting("No satellite biomass for plots in this selection.")
+          waiting(
+            summaryAvg.error ??
+              "No grapes summary biomass average available yet.",
+          )
         )}
       </Card>
 
@@ -176,11 +254,19 @@ const OwnerScopePerformance: React.FC<Props> = ({ plots, scopeLabel, selectedPlo
         <CardTitle
           icon={<Users className="h-5 w-5" />}
           title="Canopy Vigour"
-          subtitle={selectedPlot ? `Plot ${selectedPlot.plotLabel} · ${selectedPlot.farmerName}` : "Select a plot"}
+          subtitle={
+            selectedPlot
+              ? `Plot ${selectedPlot.plotLabel} · ${selectedPlot.farmerName}`
+              : `Average · ${scopeLabel}`
+          }
         />
         {vigour.loading ? (
-          <div className="flex h-[120px] items-center justify-center gap-2 text-sm text-slate-500">
-            <Loader2 className="h-5 w-5 animate-spin text-emerald-600" /> Loading canopy vigour…
+          <div className="flex h-[120px] flex-col items-center justify-center gap-2 text-center text-sm text-slate-500">
+            <Loader2 className="h-5 w-5 animate-spin text-emerald-600" />
+            <span>Loading canopy vigour average…</span>
+            <span className="text-[11px] text-slate-400">
+              Portfolio average can take up to ~2 minutes on first load
+            </span>
           </div>
         ) : vigour.data ? (
           <div className="space-y-2">
@@ -201,9 +287,7 @@ const OwnerScopePerformance: React.FC<Props> = ({ plots, scopeLabel, selectedPlo
           </div>
         ) : (
           <p className="flex h-[120px] items-center justify-center text-center text-sm text-slate-500">
-            {!selectedPlot
-              ? "Select a plot to see its canopy vigour."
-              : vigour.error ?? "No canopy vigour data for this plot yet."}
+            {vigour.error ?? "No canopy vigour average available yet."}
           </p>
         )}
 
@@ -229,6 +313,7 @@ const OwnerScopePerformance: React.FC<Props> = ({ plots, scopeLabel, selectedPlo
           </ol>
         )}
       </Card>
+    </div>
     </div>
   );
 };

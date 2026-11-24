@@ -5,6 +5,7 @@ export type MockAuthUser = {
   password: string;
   role: string;
   name: string;
+  id?: number | string;
 };
 
 export declare function mockLogin(

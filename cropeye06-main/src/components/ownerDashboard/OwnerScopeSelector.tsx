@@ -12,7 +12,7 @@ import { Card, fmtInt } from "./ownerDashboardUi";
 
 export const SCOPE_ALL = "__all__";
 export const TALUKA_NOT_SET = "Taluka not set";
-export const VARIETY_NOT_SET = "Variety not set";
+export const VARIETY_NOT_SET = "Not reported";
 
 export const plotTaluka = (p: OwnerPlotRecord) => p.taluka || TALUKA_NOT_SET;
 export const plotFarmerKey = (p: OwnerPlotRecord) => `${p.fieldOfficerId}:${p.farmerName}`;
@@ -157,6 +157,8 @@ const OwnerScopeSelector: React.FC<Props> = ({
   const plotFilterActive = variety !== SCOPE_ALL || area !== SCOPE_ALL;
   const locationReady = district !== SCOPE_ALL && taluka !== SCOPE_ALL;
   const farmerReady = locationReady && farmer !== SCOPE_ALL;
+  // Plots (and NDVI / summary) available for the current scope without forcing farmer pick.
+  const plotReady = plots.length > 0;
   const filterLabel = [
     variety !== SCOPE_ALL ? varieties.find((v) => v.key === variety)?.label ?? variety : null,
     area !== SCOPE_ALL ? areas.find((a) => a.key === area)?.label ?? area : null,
@@ -343,30 +345,33 @@ const OwnerScopeSelector: React.FC<Props> = ({
         n={3}
         icon={<LandPlot className="h-4 w-4" />}
         title="Plot"
-        count={farmerReady ? plots.length : 0}
+        count={plotReady ? plots.length : 0}
         unit="plot"
         hint={
-          farmerReady
-            ? "Pick a plot to open its full details below."
-            : "Select district, taluka and farmer first."
+          plotReady
+            ? farmerReady
+              ? "Pick a plot to open its full details below."
+              : "Showing plots in this scope — pick one for NDVI avg and summary (district/farmer optional)."
+            : "No plots in this scope yet."
         }
       >
         <select
           className={selectClass}
-          value={farmerReady ? selectedKey ?? "" : ""}
-          disabled={!farmerReady || plots.length === 0}
-          onChange={(e) => e.target.value && onPlot(e.target.value)}
+          value={plotReady ? selectedKey ?? "" : ""}
+          disabled={!plotReady}
+          onChange={(e) => onPlot(e.target.value || "")}
         >
-          {!farmerReady ? (
-            <option value="">Select a farmer first</option>
-          ) : plots.length === 0 ? (
+          {!plotReady ? (
             <option value="">No matching plots</option>
           ) : (
             <>
-              {!selectedKey && <option value="">Select a plot</option>}
+              <option value="">
+                {selectedKey ? "Clear plot selection" : "Select a plot (optional)"}
+              </option>
               {plots.map((p) => (
                 <option key={p.key} value={p.key}>
                   {p.plotLabel}
+                  {!farmerReady ? ` · ${p.farmerName}` : ""}
                 </option>
               ))}
             </>

@@ -47,28 +47,17 @@ import {
 } from "../../api";
 import { getBackendApiBaseUrl } from "../../utils/serviceUrls";
 import { GRAPES_VARIETY_LABELS } from "../../utils/grapesVarieties";
+import {
+  REGISTRATION_OCR_FIELD_KEYS,
+  readRegistrationOcrLang,
+  registrationOcrFieldLabel,
+  registrationOcrUi,
+  writeRegistrationOcrLang,
+  type RegistrationOcrLang,
+} from "../../utils/grapeRegistrationOcrI18n";
+import RegistrationOcrLangToggle from "./RegistrationOcrLangToggle";
 
-const OCR_FIELD_LABELS: Record<RegistrationOcrFieldKey, string> = {
-  fullName: "Full name of grape grower",
-  relativeName: "Father's / husband's name",
-  address: "Correspondence address",
-  mobile: "Mobile number",
-  plotLocation: "Farm / plot location",
-  gatNumber: "Survey / Gat number",
-  plotNumber: "Plot number",
-  village: "Village",
-  taluka: "Taluka",
-  district: "District",
-  state: "State",
-  pinCode: "PIN code",
-  variety: "Grape variety",
-  areaAcres: "Area (acres)",
-  plotAge: "Plot age / planting details",
-  pruningCycles: "Number of pruning cycles",
-  irrigationDetails: "Irrigation and drainage details",
-};
-
-const OCR_FIELD_KEYS = Object.keys(OCR_FIELD_LABELS) as RegistrationOcrFieldKey[];
+const OCR_FIELD_KEYS = REGISTRATION_OCR_FIELD_KEYS;
 
 /** Part 11 – first 6 supporting documents (registration-relevant) from the Grape Farm Record Book */
 const PART11_CHECKLIST_FIELDS = [
@@ -448,6 +437,13 @@ export const CertificationTimeline: React.FC<Props> = ({
   const [ocrFirstName, setOcrFirstName] = useState("");
   const [ocrLastName, setOcrLastName] = useState("");
   const [ocrNameEdited, setOcrNameEdited] = useState(false);
+  const [ocrLang, setOcrLangState] = useState<RegistrationOcrLang>(() =>
+    readRegistrationOcrLang(),
+  );
+  const setOcrLang = (next: RegistrationOcrLang) => {
+    setOcrLangState(next);
+    writeRegistrationOcrLang(next);
+  };
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -2724,21 +2720,24 @@ export const CertificationTimeline: React.FC<Props> = ({
             >
               <header className="sticky top-0 z-10 flex items-start justify-between gap-4 border-b border-slate-200 bg-white px-4 py-4 sm:px-6">
                 <div>
-                  <div className="flex items-center gap-2 text-blue-700">
+                  <div className="flex flex-wrap items-center gap-2 text-blue-700">
                     <ScanLine className="h-5 w-5" />
-                    <span className="text-xs font-semibold uppercase tracking-wide">OCR Auto-Fill Review</span>
+                    <span className="text-xs font-semibold uppercase tracking-wide">
+                      {registrationOcrUi("reviewTitle", ocrLang)}
+                    </span>
+                    <RegistrationOcrLangToggle lang={ocrLang} onChange={setOcrLang} />
                   </div>
                   <h2 id="ocr-review-title" className="mt-1 text-lg font-bold text-slate-900 sm:text-xl">
-                    Check the details read from your form
+                    {registrationOcrUi("farmerReviewHeading", ocrLang)}
                   </h2>
                   <p className="mt-1 text-xs text-slate-500 break-all max-w-2xl">
-                    {ocrSourceName} · Scanned in this browser — document not sent to any server.
+                    {ocrSourceName} · {registrationOcrUi("farmerReviewSub", ocrLang)}
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => setShowOcrReview(false)}
-                  aria-label="Close OCR review"
+                  aria-label={registrationOcrUi("close", ocrLang)}
                   className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
                 >
                   <X className="h-5 w-5" />
@@ -2775,24 +2774,26 @@ export const CertificationTimeline: React.FC<Props> = ({
                     return (
                       <label key={key} className="block min-w-0">
                         <span className="mb-1 flex items-center justify-between gap-2 text-xs font-medium text-slate-700">
-                          <span>{OCR_FIELD_LABELS[key]}</span>
+                          <span>{registrationOcrFieldLabel(key, ocrLang)}</span>
                           {field.value.trim() ? (
                             <span className={`text-[11px] ${needsReview ? "text-amber-700" : "text-emerald-700"}`}>
                               {field.manual
-                                ? "Manually edited"
+                                ? registrationOcrUi("manuallyReviewed", ocrLang)
                                 : needsReview
-                                ? `Review · ${field.confidence}%`
-                                : `${field.confidence}% confidence`}
+                                ? `${registrationOcrUi("reviewPct", ocrLang)} · ${field.confidence}%`
+                                : `${field.confidence}% ${registrationOcrUi("confidence", ocrLang)}`}
                             </span>
                           ) : (
-                            <span className="text-[11px] text-amber-700">Not detected</span>
+                            <span className="text-[11px] text-amber-700">
+                              {registrationOcrUi("notDetected", ocrLang)}
+                            </span>
                           )}
                         </span>
                         {isLong ? (
                           <textarea
                             rows={2}
                             value={field.value}
-                            placeholder="Not detected — enter manually if available"
+                            placeholder={registrationOcrUi("placeholderManual", ocrLang)}
                             onChange={(e) => updateOcrField(key, e.target.value)}
                             className={`w-full rounded-lg border px-3 py-2 text-xs text-slate-900 outline-none focus:ring-2 focus:ring-blue-500/30 ${
                               needsReview ? "border-amber-300 bg-amber-50/40" : "border-slate-300"
@@ -2802,7 +2803,7 @@ export const CertificationTimeline: React.FC<Props> = ({
                           <input
                             type="text"
                             value={field.value}
-                            placeholder="Not detected — enter manually if available"
+                            placeholder={registrationOcrUi("placeholderManual", ocrLang)}
                             onChange={(e) => updateOcrField(key, e.target.value)}
                             className={`w-full rounded-lg border px-3 py-2 text-xs text-slate-900 outline-none focus:ring-2 focus:ring-blue-500/30 ${
                               needsReview ? "border-amber-300 bg-amber-50/40" : "border-slate-300"
@@ -2816,14 +2817,17 @@ export const CertificationTimeline: React.FC<Props> = ({
 
                 {/* Name split verification */}
                 <section className="rounded-xl border border-amber-200 bg-amber-50/70 p-3">
-                  <h3 className="text-sm font-semibold text-amber-950">CropEye name fields — verify the suggested split</h3>
+                  <h3 className="text-sm font-semibold text-amber-950">
+                    {registrationOcrUi("nameSplitTitle", ocrLang)}
+                  </h3>
                   <p className="mt-1 text-xs text-amber-900">
-                    The form has one full-name field. CropEye needs first and last names separately.
-                    Check this split and correct it before applying.
+                    {registrationOcrUi("nameSplitHint", ocrLang)}
                   </p>
                   <div className="mt-3 grid gap-3 sm:grid-cols-2">
                     <label className="block">
-                      <span className="mb-1 block text-xs font-medium text-slate-700">First name</span>
+                      <span className="mb-1 block text-xs font-medium text-slate-700">
+                        {registrationOcrUi("firstName", ocrLang)}
+                      </span>
                       <input
                         value={ocrFirstName}
                         onChange={(e) => { setOcrFirstName(e.target.value); setOcrNameEdited(true); }}
@@ -2831,7 +2835,9 @@ export const CertificationTimeline: React.FC<Props> = ({
                       />
                     </label>
                     <label className="block">
-                      <span className="mb-1 block text-xs font-medium text-slate-700">Last name</span>
+                      <span className="mb-1 block text-xs font-medium text-slate-700">
+                        {registrationOcrUi("lastName", ocrLang)}
+                      </span>
                       <input
                         value={ocrLastName}
                         onChange={(e) => { setOcrLastName(e.target.value); setOcrNameEdited(true); }}
@@ -2840,7 +2846,9 @@ export const CertificationTimeline: React.FC<Props> = ({
                     </label>
                   </div>
                   <p className="mt-2 text-xs text-amber-900" role="status">
-                    {ocrNameEdited ? "Name split manually reviewed." : "Suggested from the full name; please verify."}
+                    {ocrNameEdited
+                      ? registrationOcrUi("nameSplitDone", ocrLang)
+                      : registrationOcrUi("nameSplitSuggested", ocrLang)}
                   </p>
                 </section>
               </div>

@@ -259,27 +259,8 @@ async function getSoilMoistureOnce(plotName: string): Promise<any> {
     return legacyRaw;
   }
 
-  // Last resort: older CropEye POST body form (some deployments only).
-  try {
-    const resp = await fetch(`${base}/soil-moisture`, {
-      method: "POST",
-      mode: "cors",
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ plot_name: plotName }),
-    });
-    if (resp.ok) {
-      const raw = await resp.json();
-      setCache(cacheKey, raw);
-      return raw;
-    }
-  } catch {
-    /* ignore */
-  }
-
-  throw new Error(`Soil moisture GET failed for "${plotName}"`);
+  // Do not POST /soil-moisture without a plot — grapes SEF returns 404 for that path.
+  throw new Error(`Soil moisture failed for "${plotName}"`);
 }
 
 /** Fetch soil moisture stack — Flutter SoilMoistureApi.fetch equivalent. */

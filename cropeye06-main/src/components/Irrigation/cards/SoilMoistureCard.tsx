@@ -218,6 +218,7 @@ const SoilMoistureCard: React.FC<SoilMoistureCardProps> = ({
   } | null>(null);
   const [cropName, setCropName] = useState<string>("grapes");
   const chartScrollRef = useRef<HTMLDivElement | null>(null);
+  const loadedPlotRef = useRef<string | null>(null);
 
   const band = useMemo(() => {
     if (optimalRange) {
@@ -297,10 +298,22 @@ const SoilMoistureCard: React.FC<SoilMoistureCardProps> = ({
       return;
     }
 
+    // Only write state when values actually change — profile identity churn was
+    // rewriting coords/crop every notify and re-triggering the fetch effect.
     if (plotToUse && plotToUse !== plotName) setPlotName(plotToUse);
     setError(null);
-    setPlotCoords(coords);
-    setCropName(crop);
+    setCropName((prev) => (prev === crop ? prev : crop));
+    setPlotCoords((prev) => {
+      if (!coords) return prev == null ? prev : null;
+      if (
+        prev &&
+        prev.lat === coords.lat &&
+        prev.lon === coords.lon
+      ) {
+        return prev;
+      }
+      return coords;
+    });
   }, [profile, profileLoading, selectedPlotName, plotName]);
 
   // Flutter WaterBalanceApi: last 30 days ending today (NOT same-day-last-month).
@@ -331,28 +344,17 @@ const SoilMoistureCard: React.FC<SoilMoistureCardProps> = ({
       return true;
     };
 
-    const publishWaterSeries = (
-      waterParsed: { days: WaterRemainDay[]; plotName: string },
-      range: { start_date: string; end_date: string },
-    ) => {
-      setAppState((prev: any) => ({
-        ...prev,
-        waterRemainSeries: filterDaysInRange(
-          waterParsed.days,
-          range.start_date,
-          range.end_date,
-        ),
-        waterRemainPlot: waterParsed.plotName,
-      }));
-    };
-
     const load = async () => {
-      setLoading(true);
-      setChartLoading(true);
-      setMonthLoaded(false);
+      // Soft refresh for the same plot; only blank/load shell when the plot changes.
+      const plotChanged = loadedPlotRef.current !== plotName;
+      if (plotChanged) {
+        setLoading(true);
+        setTubeDays([]);
+        setSelDay(-1);
+        setMonthLoaded(false);
+        setChartLoading(true);
+      }
       setError(null);
-      setTubeDays([]);
-      setSelDay(-1);
 
       const quickRange = pastRange(7);
       const monthRange = chartRange;
@@ -410,17 +412,27 @@ const SoilMoistureCard: React.FC<SoilMoistureCardProps> = ({
               rainByDate.set(key, rain);
             }
           }
-          setAppState((prev: any) => ({
-            ...prev,
-            soilMoisture: currentMoisture,
-            moistureStatus:
-              currentMoisture >= band.minOptimal &&
-              currentMoisture <= band.maxOptimal
-                ? ""
-                : currentMoisture < band.minOptimal
-                  ? "Low"
-                  : "High",
-          }));
+          const nextStatus =
+            currentMoisture >= band.minOptimal &&
+            currentMoisture <= band.maxOptimal
+              ? ""
+              : currentMoisture < band.minOptimal
+                ? "Low"
+                : "High";
+          // Bail out when unchanged — writing appState remounts Map tiles / Field Score.
+          setAppState((prev: any) => {
+            if (
+              prev.soilMoisture === currentMoisture &&
+              prev.moistureStatus === nextStatus
+            ) {
+              return prev;
+            }
+            return {
+              ...prev,
+              soilMoisture: currentMoisture,
+              moistureStatus: nextStatus,
+            };
+          });
           // Share weekly stack with Soil Moisture Trend card
           try {
             const weekPoints = moistureParsed.stack.slice(-7).map((row) => ({
@@ -460,7 +472,8 @@ const SoilMoistureCard: React.FC<SoilMoistureCardProps> = ({
             currentMoisture,
             rainByDate,
           );
-          publishWaterSeries(quickWater, quickRange);
+          // Do NOT publish waterRemainSeries here — that re-renders Map + Irrigation
+          // and causes tile flicker when switching Day/Week/Month. Schedule fetches its own.
         } else if (moistureParsed) {
           const moistureTubes = buildTubesFromMoistureStack(
             moistureByDate,
@@ -496,16 +509,18 @@ const SoilMoistureCard: React.FC<SoilMoistureCardProps> = ({
               currentMoisture,
               monthRain,
             );
-            publishWaterSeries(monthWater, monthRange);
             setMonthLoaded(true);
+            setChartLoading(false);
           } else if (!quickWater && moistureParsed) {
             setMonthLoaded(true);
+            setChartLoading(false);
+          } else {
+            setMonthLoaded(true);
+            setChartLoading(false);
           }
         } catch (monthErr: any) {
           if (cancelled) return;
-          if (quickWater) {
-            publishWaterSeries(quickWater, quickRange);
-          } else if (!moistureParsed) {
+          if (!quickWater && !moistureParsed) {
             setTubeDays([]);
             setSelDay(-1);
             const msg = formatWaterRemainError(monthErr, plotName);
@@ -520,6 +535,7 @@ const SoilMoistureCard: React.FC<SoilMoistureCardProps> = ({
         if (msg) setError(msg);
       } finally {
         if (!cancelled) {
+          loadedPlotRef.current = plotName;
           setChartLoading(false);
           setLoading(false);
         }
@@ -530,17 +546,9 @@ const SoilMoistureCard: React.FC<SoilMoistureCardProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [
-    plotName,
-    plotCoords?.lat,
-    plotCoords?.lon,
-    cropName,
-    chartRange,
-    band.minOptimal,
-    band.maxOptimal,
-    setAppState,
-    profile?.plots,
-  ]);
+    // Omit profile?.plots / setAppState — identity churn re-fetched and blanked the card.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [plotName, plotCoords?.lat, plotCoords?.lon, cropName]);
 
   const visibleDays = useMemo(
     () => sliceForRange(tubeDays, waterRange),
@@ -573,7 +581,8 @@ const SoilMoistureCard: React.FC<SoilMoistureCardProps> = ({
     });
   }, [tubeDays, visibleBase, visibleDays.length, waterRange]);
 
-  // Keep ~7 cards in view; scroll so the selected day is among them (usually the latest).
+  // Keep ~7 cards in view — scroll ONLY the chart scroller (never the page).
+  // scrollIntoView was jumping the whole farmer Map page and looked like flicker.
   useEffect(() => {
     const root = chartScrollRef.current;
     if (!root || selDay < 0) return;
@@ -582,10 +591,12 @@ const SoilMoistureCard: React.FC<SoilMoistureCardProps> = ({
     const el = root.querySelector(
       `[data-day-idx="${idx}"]`,
     ) as HTMLElement | null;
-    el?.scrollIntoView({
-      behavior: "smooth",
-      inline: "nearest",
-      block: "nearest",
+    if (!el) return;
+    const target =
+      el.offsetLeft - (root.clientWidth - el.offsetWidth) / 2;
+    root.scrollTo({
+      left: Math.max(0, target),
+      behavior: "auto",
     });
   }, [selDay, visibleBase, visibleDays.length, waterRange]);
 
@@ -797,7 +808,20 @@ const SoilMoistureCard: React.FC<SoilMoistureCardProps> = ({
                   key={key}
                   type="button"
                   className={`water-balance-tab ${waterRange === key ? "is-active" : ""}`}
-                  onClick={() => setWaterRange(key)}
+                  onClick={() => {
+                    // Local range only — never touch appState here (that re-renders the whole Map page).
+                    setWaterRange(key);
+                    // Only show month loading if we truly have no ~30-day series yet.
+                    if (
+                      key === "month" &&
+                      !monthLoaded &&
+                      tubeDays.length < 20
+                    ) {
+                      setChartLoading(true);
+                    } else {
+                      setChartLoading(false);
+                    }
+                  }}
                 >
                   {label}
                 </button>

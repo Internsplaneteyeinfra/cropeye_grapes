@@ -53,12 +53,14 @@ import "leaflet/dist/leaflet.css";
 import { useMap } from "react-leaflet";
 
 import { getStoredUserIndustry } from "../utils/userIndustry";
+import { displayOwnerManagerName } from "../utils/ownerPortfolio";
 import { getEventsBaseUrl } from "../utils/serviceUrls";
 import { extractAgroStatsPlotRow } from "../utils/grapesEventsBundle";
 import {
   harvestInfoFromAgroStatsBatch,
 } from "../utils/harvestStatusService";
 import { normalizeTeamConnectGrapesOfficers } from "../utils/teamConnectGrapes";
+import { pickGrapeVariety, varietyCandidatesFromRow } from "../utils/grapeVarieties";
 
 // Chart Types
 const CHART_TYPES = {
@@ -380,11 +382,10 @@ function buildHarvestPoint(
     "Grapes Type":
       farm.plantation_type || plot.plantation_type || "Unknown",
     Variety:
-      farm?.grafted_variety ||
-      farm?.variety ||
-      plot?.grafted_variety ||
-      plot?.variety ||
-      "Phule 265",
+      pickGrapeVariety(
+        ...varietyCandidatesFromRow(farm),
+        ...varietyCandidatesFromRow(plot),
+      ) || "Unknown",
     plotAreaBucket:
       farm?.plot_area_bucket ||
       plot?.plot_area_bucket ||
@@ -967,11 +968,12 @@ const HarvestDashboard: React.FC = () => {
         const varietySet = new Set<string>();
 
         fieldOfficers.forEach((officer: any) => {
-          const managerName =
+          const managerName = displayOwnerManagerName(
             `${officer.manager?.first_name || ""} ${officer.manager?.last_name || ""}`.trim() ||
-            officer.manager_name ||
-            officer.manager?.username ||
-            "Owner scope";
+              officer.manager_name ||
+              officer.manager?.username ||
+              "Owner scope",
+          );
           managerSet.add(managerName);
 
           const representativeName =

@@ -1,6 +1,14 @@
 import React, { useMemo } from "react";
-import { Droplets, Leaf, Loader2, Satellite } from "lucide-react";
-import type { IndexPoint } from "../../hooks/useOwnerPlotInsights";
+import {
+  Grape,
+  Leaf,
+  Loader2,
+  Satellite,
+} from "lucide-react";
+import type {
+  IndexPoint,
+  OwnerPlotSummaryMetrics,
+} from "../../hooks/useOwnerPlotInsights";
 import type { SoilMoistureParsed } from "../../utils/soilMoistureApi";
 import { daysSince, SATELLITE_STALE_DAYS } from "../../utils/dataAvailability";
 
@@ -182,14 +190,162 @@ const Muted: React.FC<{ children: React.ReactNode; loading?: boolean }> = ({ chi
   </p>
 );
 
+export type OwnerCanopyScopeAvg = {
+  label: string;
+  loading: boolean;
+  fieldScore: number | null;
+  cci: number | null;
+  brix: number | null;
+  biomass: number | null;
+  yieldTPerAcre: number | null;
+  indices: IndexPoint[];
+  indicesLoading: boolean;
+  indicesPlotCount: number;
+  moistureCurrent: number | null;
+  moistureLoading: boolean;
+  moisturePlotCount: number;
+  stageRows: Array<{ stage: string; count: number }>;
+  alertCounts: {
+    critical: number;
+    warning: number;
+    info: number;
+    good: number;
+    total: number;
+  };
+};
+
 type Props = {
   plotId: string | null;
   plotLabel: string | null;
   indices: { data: IndexPoint[] | null; loading: boolean; error: string | null };
   moisture: { data: SoilMoistureParsed | null; loading: boolean; error: string | null };
+  /** Same Events merge as Manager (includes GET /grapes/summary). */
+  summary?: {
+    data: OwnerPlotSummaryMetrics | null;
+    loading: boolean;
+    error: string | null;
+  };
   band: { minOptimal: number; maxOptimal: number; wiltingPoint: number };
   stageName: string | null;
   daysAfterFruitPruning: number | null;
+  /** Portfolio / all-farmers AVG when no plot is selected. */
+  scopeAvg?: OwnerCanopyScopeAvg | null;
+};
+
+function fmtMetric(v: number | null | undefined, digits = 1): string {
+  if (v == null || !Number.isFinite(v)) return "—";
+  return v.toFixed(digits);
+}
+
+/** Grapes portfolio canopy panel when no plot is selected. */
+const ScopeCanopyAvg: React.FC<{
+  scopeAvg: OwnerCanopyScopeAvg;
+}> = ({ scopeAvg }) => {
+  const readings = useMemo(
+    () =>
+      INDEX_DEFS.map((def) => ({
+        def,
+        reading: indexReading(scopeAvg.indices, def.key),
+      })).filter(
+        (r): r is { def: (typeof INDEX_DEFS)[number]; reading: IndexReading } =>
+          r.reading != null,
+      ),
+    [scopeAvg.indices],
+  );
+  return (
+    <div className="flex h-full min-h-[420px] flex-col gap-3 overflow-y-auto rounded-2xl border border-emerald-900/[0.06] bg-gradient-to-br from-white via-[#f7fbf8] to-[#eef8f2] p-3.5 shadow-[0_8px_24px_rgba(15,80,50,0.06)]">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
+          <Grape className="h-4 w-4 text-emerald-700" />
+          Grapes portfolio AVG
+          <span className="font-normal text-slate-500">· {scopeAvg.label}</span>
+        </p>
+        {scopeAvg.loading && (
+          <Loader2 className="h-4 w-4 animate-spin text-emerald-600" />
+        )}
+      </div>
+
+      <div className="grid grid-cols-2 gap-1.5">
+        {(
+          [
+            { label: "Field score", value: scopeAvg.fieldScore == null ? "—" : `${fmtMetric(scopeAvg.fieldScore, 1)}%` },
+            {
+              label: "CCI",
+              value:
+                scopeAvg.cci == null
+                  ? "—"
+                  : fmtMetric(scopeAvg.cci, scopeAvg.cci >= 2 ? 2 : 3),
+            },
+            { label: "Avg Brix", value: scopeAvg.brix == null ? "—" : `${fmtMetric(scopeAvg.brix, 1)}°` },
+            {
+              label: "Avg yield",
+              value:
+                scopeAvg.yieldTPerAcre == null
+                  ? "—"
+                  : `${fmtMetric(scopeAvg.yieldTPerAcre, 1)} T/ac`,
+            },
+            {
+              label: "Avg biomass",
+              value:
+                scopeAvg.biomass == null
+                  ? "—"
+                  : `${fmtMetric(scopeAvg.biomass, 2)} T/ac`,
+            },
+          ] as const
+        ).map((row) => (
+          <div
+            key={row.label}
+            className="rounded-xl bg-white/90 px-2.5 py-2 ring-1 ring-emerald-900/[0.05]"
+          >
+            <p className="text-[10px] uppercase tracking-wide text-slate-500">{row.label}</p>
+            <p className="text-sm font-bold tabular-nums text-slate-900">{row.value}</p>
+          </div>
+        ))}
+      </div>
+
+      <section>
+        <SubHead
+          icon={<Leaf className="h-3.5 w-3.5" />}
+          title="Vegetation AVG"
+          tag="derived"
+          right={
+            scopeAvg.indicesPlotCount > 0 ? (
+              <span className="text-[10px] text-slate-400">
+                {scopeAvg.indicesPlotCount} plots
+              </span>
+            ) : null
+          }
+        />
+        {scopeAvg.indicesLoading && readings.length === 0 ? (
+          <Muted loading>Averaging vegetation indices…</Muted>
+        ) : readings.length === 0 ? (
+          <Muted>Vegetation indices still loading for this selection.</Muted>
+        ) : (
+          <ul className="space-y-1.5">
+            {readings.map(({ def, reading }) => {
+              const s = def.status(reading.latest);
+              return (
+                <li
+                  key={def.key}
+                  className="flex items-center gap-2 rounded-lg bg-white px-2.5 py-1.5 ring-1 ring-slate-200/80"
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-semibold text-slate-800">{def.short}</p>
+                    <p className="truncate text-[10px] text-slate-500">{def.measures}</p>
+                  </div>
+                  <Spark values={reading.history} color={TONE[s.tone].line} />
+                  <span className="w-11 shrink-0 text-right text-sm font-bold tabular-nums text-slate-900">
+                    {reading.latest.toFixed(2)}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+
+    </div>
+  );
 };
 
 /** Selected plot's canopy, vigour and water condition, built only from data the dashboard already loaded. */
@@ -198,9 +354,11 @@ const OwnerCanopyPanel: React.FC<Props> = ({
   plotLabel,
   indices,
   moisture,
+  summary,
   band,
   stageName,
   daysAfterFruitPruning,
+  scopeAvg = null,
 }) => {
   const readings = useMemo(
     () =>
@@ -211,29 +369,22 @@ const OwnerCanopyPanel: React.FC<Props> = ({
   );
 
   if (!plotId) {
-    return <Muted>Select a plot to see its canopy and vigour.</Muted>;
+    if (scopeAvg) {
+      return <ScopeCanopyAvg scopeAvg={scopeAvg} />;
+    }
+    return <Muted>Select a plot to see plot insights.</Muted>;
   }
 
   const latestDate = readings.reduce<string | null>((d, r) => (!d || r.reading.date > d ? r.reading.date : d), null);
   const age = daysSince(latestDate);
-  const ndmi = readings.find((r) => r.def.key === "stress")?.reading ?? null;
-  const soil = moisture.data && Number.isFinite(moisture.data.currentMoisture) ? moisture.data.currentMoisture : null;
-  const soilState =
-    soil == null
-      ? null
-      : soil <= band.wiltingPoint
-        ? { label: "At wilting point", tone: "red" as Tone }
-        : soil < band.minOptimal
-          ? { label: "Below optimal", tone: "amber" as Tone }
-          : soil > band.maxOptimal
-            ? { label: "Above optimal", tone: "sky" as Tone }
-            : { label: "Within optimal", tone: "emerald" as Tone };
+  void moisture;
+  void band;
 
   return (
     <div className="flex h-full flex-col gap-4 rounded-xl border border-slate-200/80 bg-slate-50/40 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-sm font-semibold text-slate-900">
-          Canopy &amp; vigour <span className="font-normal text-slate-500">· {plotLabel}</span>
+          Plot insights <span className="font-normal text-slate-500">· {plotLabel}</span>
         </p>
         {latestDate && (
           <span
@@ -244,15 +395,92 @@ const OwnerCanopyPanel: React.FC<Props> = ({
           >
             <Satellite className="h-3 w-3" />
             {new Date(latestDate).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}
+            {age != null ? ` · ${age}d since` : ""}
           </span>
         )}
       </div>
       {stageName && (
         <p className="-mt-2 text-[11px] text-slate-500">
           Stage: <span className="font-semibold text-slate-700">{stageName}</span>
-          {daysAfterFruitPruning != null && ` · day ${daysAfterFruitPruning} after fruit pruning`}
+          {daysAfterFruitPruning != null && ` · ${daysAfterFruitPruning} days since fruit pruning`}
         </p>
       )}
+
+      <section>
+        <SubHead
+          icon={<Satellite className="h-3.5 w-3.5" />}
+          title="Plot summary"
+          tag="measured"
+          right={
+            <span className="text-[10px] font-medium text-slate-400">
+              Events · same as manager
+            </span>
+          }
+        />
+        {summary?.loading ? (
+          <Muted loading>Loading plot summary (same as manager)…</Muted>
+        ) : summary?.error && !summary.data ? (
+          <Muted>{summary.error}</Muted>
+        ) : summary?.data ? (
+          <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+            {(
+              [
+                {
+                  label: "Field score",
+                  value: fmtMetric(summary.data.fieldScore, 1),
+                },
+                { label: "CCI / NDVI", value: fmtMetric(summary.data.cci, 3) },
+                {
+                  label: "Yield",
+                  value:
+                    summary.data.sugarYieldMean != null || summary.data.actualYield != null
+                      ? `${fmtMetric(summary.data.sugarYieldMean ?? summary.data.actualYield, 1)} T/ac`
+                      : "—",
+                },
+                {
+                  label: "Biomass",
+                  value:
+                    summary.data.biomass != null
+                      ? `${fmtMetric(summary.data.biomass, 2)} T/ac`
+                      : "—",
+                },
+                {
+                  label: "Area",
+                  value:
+                    summary.data.area != null
+                      ? `${fmtMetric(summary.data.area, 2)} ac`
+                      : "—",
+                },
+                {
+                  label: "Stress days",
+                  value:
+                    summary.data.stressTotalDays != null
+                      ? String(summary.data.stressTotalDays)
+                      : "—",
+                },
+              ] as const
+            ).map((row) => (
+              <div
+                key={row.label}
+                className="rounded-lg bg-white px-2.5 py-1.5 ring-1 ring-slate-200/80"
+              >
+                <p className="text-[10px] uppercase tracking-wide text-slate-500">{row.label}</p>
+                <p className="text-sm font-bold tabular-nums text-slate-900">{row.value}</p>
+              </div>
+            ))}
+            {(summary.data.growthStage || stageName) && (
+              <div className="col-span-2 rounded-lg bg-white px-2.5 py-1.5 ring-1 ring-slate-200/80 sm:col-span-3">
+                <p className="text-[10px] uppercase tracking-wide text-slate-500">Crop stage</p>
+                <p className="text-xs font-semibold text-slate-800">
+                  {summary.data.growthStage || stageName}
+                </p>
+              </div>
+            )}
+          </div>
+        ) : (
+          <Muted>No Events summary for this plot yet.</Muted>
+        )}
+      </section>
 
       <section>
         <SubHead icon={<Leaf className="h-3.5 w-3.5" />} title="Vegetation indices" tag="measured" />
@@ -294,51 +522,69 @@ const OwnerCanopyPanel: React.FC<Props> = ({
             })}
           </ul>
         )}
-      </section>
-
-      <section className="flex flex-1 flex-col">
-        <SubHead icon={<Droplets className="h-3.5 w-3.5" />} title="Soil & crop water" />
-        {moisture.loading ? (
-          <Muted loading>Loading soil moisture…</Muted>
-        ) : soilState == null && !ndmi ? (
-          <Muted>{moisture.error ?? "No soil moisture reading for this plot yet."}</Muted>
-        ) : (
-          <div className="flex flex-1 flex-col gap-1.5">
-            <div className="grid grid-cols-2 gap-1.5">
-              <div className="rounded-lg bg-white px-2.5 py-1.5 ring-1 ring-slate-200/80">
-                <p className="flex items-center gap-1 text-[10px] uppercase tracking-wide text-slate-500">
-                  Soil moisture <Tag kind="measured" />
+        {readings.length > 0 && (
+          <div className="mt-2 space-y-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-2">
+            <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+              Legend · status bands
+            </p>
+            <div className="grid grid-cols-1 gap-1.5 text-[10px] text-slate-600 sm:grid-cols-3">
+              <div>
+                <p className="font-semibold text-slate-800">NDVI</p>
+                <p>
+                  <span className={`mr-1 rounded-full px-1 py-0.5 font-semibold ring-1 ${TONE.amber.chip}`}>Sparse</span>
+                  &lt;0.2
                 </p>
-                {soilState ? (
-                  <>
-                    <p className="text-sm font-bold tabular-nums text-slate-900">{soil!.toFixed(1)}%</p>
-                    <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ring-1 ${TONE[soilState.tone].chip}`}>
-                      {soilState.label} ({band.minOptimal}–{band.maxOptimal}%)
-                    </span>
-                  </>
-                ) : (
-                  <p className="text-xs text-slate-500">{moisture.error ?? "No reading"}</p>
-                )}
+                <p>
+                  <span className={`mr-1 rounded-full px-1 py-0.5 font-semibold ring-1 ${TONE.sky.chip}`}>Developing</span>
+                  0.2–0.4
+                </p>
+                <p>
+                  <span className={`mr-1 rounded-full px-1 py-0.5 font-semibold ring-1 ${TONE.emerald.chip}`}>Healthy</span>
+                  0.4–0.6
+                </p>
+                <p>
+                  <span className={`mr-1 rounded-full px-1 py-0.5 font-semibold ring-1 ${TONE.emerald.chip}`}>Dense</span>
+                  ≥0.6
+                </p>
               </div>
-              <div className="rounded-lg bg-white px-2.5 py-1.5 ring-1 ring-slate-200/80">
-                <p className="flex items-center gap-1 text-[10px] uppercase tracking-wide text-slate-500">
-                  Leaf water (NDMI) <Tag kind="measured" />
+              <div>
+                <p className="font-semibold text-slate-800">NDRE</p>
+                <p>
+                  <span className={`mr-1 rounded-full px-1 py-0.5 font-semibold ring-1 ${TONE.amber.chip}`}>Low chlorophyll</span>
+                  &lt;0.15
                 </p>
-                {ndmi ? (
-                  <>
-                    <p className="text-sm font-bold tabular-nums text-slate-900">{ndmi.latest.toFixed(2)}</p>
-                    <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ring-1 ${TONE[INDEX_DEFS[2].status(ndmi.latest).tone].chip}`}>
-                      {INDEX_DEFS[2].status(ndmi.latest).label}
-                    </span>
-                  </>
-                ) : (
-                  <p className="text-xs text-slate-500">No reading</p>
-                )}
+                <p>
+                  <span className={`mr-1 rounded-full px-1 py-0.5 font-semibold ring-1 ${TONE.sky.chip}`}>Moderate</span>
+                  0.15–0.3
+                </p>
+                <p>
+                  <span className={`mr-1 rounded-full px-1 py-0.5 font-semibold ring-1 ${TONE.emerald.chip}`}>High</span>
+                  ≥0.3
+                </p>
+              </div>
+              <div>
+                <p className="font-semibold text-slate-800">NDMI</p>
+                <p>
+                  <span className={`mr-1 rounded-full px-1 py-0.5 font-semibold ring-1 ${TONE.red.chip}`}>Leaf water stress</span>
+                  &lt;−0.1
+                </p>
+                <p>
+                  <span className={`mr-1 rounded-full px-1 py-0.5 font-semibold ring-1 ${TONE.amber.chip}`}>Mild water stress</span>
+                  −0.1–0
+                </p>
+                <p>
+                  <span className={`mr-1 rounded-full px-1 py-0.5 font-semibold ring-1 ${TONE.emerald.chip}`}>Leaves hydrated</span>
+                  ≥0
+                </p>
               </div>
             </div>
+            <p className="text-[10px] text-slate-500">
+              ▲/▼ compares the latest reading to the mean of prior readings in the previous {BASELINE_DAYS} days.
+            </p>
           </div>
         )}
       </section>
+
     </div>
   );
 };

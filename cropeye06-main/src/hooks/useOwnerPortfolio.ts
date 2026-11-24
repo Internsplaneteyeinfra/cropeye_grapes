@@ -1,18 +1,27 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import axios from "axios";
-import { getTotalCounts, loadOwnerFieldOfficers, UNASSIGNED_TEAM_ID } from "../api";
+import {
+  getFarms,
+  getOwnerTeamConnect,
+  getTeamConnect,
+  getTotalCounts,
+  loadOwnerFieldOfficers,
+  UNASSIGNED_TEAM_ID,
+} from "../api";
 import { readOwnerCounts, type OwnerBackendCounts } from "../utils/ownerCounts";
 import { getCache, removeCache, setCache } from "../utils/cache";
 import { getEventsBaseUrl } from "../utils/serviceUrls";
 import { getStoredUserIndustry } from "../utils/userIndustry";
 import { extractAgroStatsPlotRow } from "../utils/grapesEventsBundle";
 import { harvestInfoFromAgroStatsBatch } from "../utils/harvestStatusService";
+import { resolveFarmOrFarmerVariety } from "../utils/grapeVarieties";
 import {
   buildOwnerFarmerRecords,
   buildOwnerPlotRecords,
   displayOwnerManagerName,
   isRealFieldOfficerId,
   normalizeGrapesStatus,
+  pickArray,
   readAgroMetrics,
   UNASSIGNED_MANAGER,
   type OwnerFarmerRecord,
@@ -21,7 +30,131 @@ import {
 
 export { displayOwnerManagerName };
 
-const HIERARCHY_CACHE_KEY = "ownerPortfolio_hierarchy_v14";
+const HIERARCHY_CACHE_KEY = "ownerPortfolio_hierarchy_v17";
+
+function indexByIds(rows: any[], keys: (row: any) => unknown[]): Map<string, any> {
+  const map = new Map<string, any>();
+  rows.forEach((row) => {
+    if (!row || typeof row !== "object") return;
+    keys(row).forEach((raw) => {
+      if (raw != null && raw !== "") map.set(String(raw), row);
+    });
+  });
+  return map;
+}
+
+function withResolvedVariety(
+  plot: OwnerPlotRecord,
+  farm?: unknown,
+  farmer?: unknown,
+): OwnerPlotRecord {
+  const resolved = resolveFarmOrFarmerVariety(farm, farmer);
+  if (!resolved.code && plot.variety) return plot;
+  if (!resolved.code) {
+    return {
+      ...plot,
+      variety: null,
+      cropVarietyCode: null,
+      varietyType: plot.varietyType ?? null,
+      varietySubtype: plot.varietySubtype ?? null,
+      varietyTiming: plot.varietyTiming ?? null,
+      varietySecondary: plot.varietySecondary ?? null,
+    };
+  }
+  return {
+    ...plot,
+    variety: resolved.label,
+    cropVarietyCode: resolved.code,
+    varietyType: resolved.varietyType ?? plot.varietyType ?? null,
+    varietySubtype: resolved.varietySubtype ?? plot.varietySubtype ?? null,
+    varietyTiming: resolved.varietyTiming ?? plot.varietyTiming ?? null,
+    varietySecondary: resolved.secondary ?? plot.varietySecondary ?? null,
+  };
+}
+
+/** Overlay crop_variety from owner-team-connect / team-connect farmer rows. */
+async function applyTeamConnectVarieties(
+  plots: OwnerPlotRecord[],
+  industryId: number | null,
+): Promise<OwnerPlotRecord[]> {
+  if (plots.length === 0 || industryId == null) return plots;
+
+  const farmers: any[] = [];
+  const collect = (data: unknown) => {
+    const root = (data ?? {}) as Record<string, any>;
+    const byRole = (root.users_by_role ?? {}) as Record<string, any>;
+    farmers.push(...pickArray(byRole.farmers, root.farmers, root.results));
+  };
+
+  try {
+    const ownerRes = await getOwnerTeamConnect(industryId);
+    collect(ownerRes.data);
+  } catch (err) {
+    console.warn("useOwnerPortfolio: owner-team-connect variety overlay failed", err);
+  }
+  try {
+    const teamRes = await getTeamConnect(industryId);
+    collect(teamRes.data);
+  } catch (err) {
+    console.warn("useOwnerPortfolio: team-connect variety overlay failed", err);
+  }
+
+  if (farmers.length === 0) return plots;
+
+  const byId = indexByIds(farmers, (farmer) => [
+    farmer.id,
+    farmer.farmer_id,
+    farmer.farmerId,
+    farmer.user_id,
+    farmer.userId,
+    farmer.user?.id,
+  ]);
+
+  return plots.map((plot) => {
+    if (plot.cropVarietyCode || plot.variety) return plot;
+    const tc = plot.farmerId ? byId.get(String(plot.farmerId)) : null;
+    if (!tc) return plot;
+    const farmFromTc =
+      pickArray(tc.farms, tc.farm_list)[0] ??
+      pickArray(tc.plots, tc.plot_list).flatMap((p: any) =>
+        pickArray(p?.farms, p?.farm_list),
+      )[0] ??
+      null;
+    return withResolvedVariety(plot, farmFromTc, tc);
+  });
+}
+
+/** Overlay crop_variety from GET /farms/ by farm id (Farm-stored fields). */
+async function applyFarmsApiVarieties(
+  plots: OwnerPlotRecord[],
+): Promise<OwnerPlotRecord[]> {
+  if (plots.length === 0) return plots;
+  const needsFarm = plots.some((p) => p.farmId != null && !p.cropVarietyCode && !p.variety);
+  if (!needsFarm) return plots;
+
+  try {
+    const res = await getFarms();
+    const farms = pickArray(
+      res.data?.results,
+      res.data?.farms,
+      res.data?.data,
+      res.data,
+    );
+    if (farms.length === 0) return plots;
+
+    const byFarmId = indexByIds(farms, (farm) => [farm.id, farm.farm_id]);
+    return plots.map((plot) => {
+      if (plot.cropVarietyCode || plot.variety) return plot;
+      if (plot.farmId == null) return plot;
+      const farm = byFarmId.get(String(plot.farmId));
+      if (!farm) return plot;
+      return withResolvedVariety(plot, farm, null);
+    });
+  } catch (err) {
+    console.warn("useOwnerPortfolio: /farms/ variety overlay failed", err);
+    return plots;
+  }
+}
 
 type Hierarchy = Awaited<ReturnType<typeof loadOwnerFieldOfficers>>;
 
@@ -163,6 +296,10 @@ export function useOwnerPortfolio() {
     if (run !== runRef.current) return;
 
     plots = buildOwnerPlotRecords(hierarchy.fieldOfficers, hierarchy.managers);
+    plots = await applyTeamConnectVarieties(plots, getStoredUserIndustry().id);
+    if (run !== runRef.current) return;
+    plots = await applyFarmsApiVarieties(plots);
+    if (run !== runRef.current) return;
     if (import.meta.env.DEV) {
       const byManager = new Map<string, number>();
       plots.forEach((p) => {

@@ -49,6 +49,34 @@ export const getUserRole = (): string | null => {
   return localStorage.getItem(USER_ROLE_KEY);
 };
 
+/** Normalize role strings from gateway / localStorage ("Field Officer", field_officer, …). */
+export const normalizeUserRole = (role?: string | null): string =>
+  String(role ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, "_");
+
+/**
+ * GET /farms/my-profile/ is farmer-only.
+ * Managers / field officers / owners get 403 if this request is sent.
+ */
+export const isFarmerRole = (role?: string | null): boolean => {
+  const r = normalizeUserRole(role ?? getUserRole());
+  return r === "farmer" || r === "grower";
+};
+
+export const isStaffRole = (role?: string | null): boolean => {
+  const r = normalizeUserRole(role ?? getUserRole());
+  return (
+    r === "owner" ||
+    r === "admin" ||
+    r === "manager" ||
+    r === "field_officer" ||
+    r === "fieldofficer" ||
+    r === "fo"
+  );
+};
+
 // Set user role in localStorage
 export const setUserRole = (role: string): void => {
   localStorage.setItem(USER_ROLE_KEY, role);

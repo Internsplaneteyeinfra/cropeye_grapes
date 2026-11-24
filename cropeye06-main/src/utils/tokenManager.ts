@@ -90,19 +90,20 @@ export const refreshAccessToken = async (): Promise<string | null> => {
   try {
     const url = `${API_BASE_URL}/token/refresh/`;
 
-    // Try common payload shapes (backend-dependent)
+    // Railway Django SimpleJWT: `{ refresh }` required (not `refresh_token`).
     let response;
     try {
       response = await axios.post(
         url,
-        { refresh_token: refreshToken },
+        { refresh: refreshToken },
         { headers: { "Content-Type": "application/json" } },
       );
     } catch (e: any) {
-      // fallback for Django SimpleJWT style
+      const status = e?.response?.status;
+      if (status === 400 || status === 401) throw e;
       response = await axios.post(
         url,
-        { refresh: refreshToken },
+        { refresh_token: refreshToken },
         { headers: { "Content-Type": "application/json" } },
       );
     }

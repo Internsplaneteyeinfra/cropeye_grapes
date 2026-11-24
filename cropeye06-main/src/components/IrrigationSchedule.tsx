@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import "./Irrigation/Irrigation.css";
 import { useAppContext } from "../context/AppContext";
 import { useFarmerProfile } from "../hooks/useFarmerProfile";
@@ -245,7 +245,8 @@ async function fetchForecastRainfall(
 const IrrigationSchedule: React.FC = () => {
   const { appState, setAppState, selectedPlotName } = useAppContext();
   const { profile, loading: profileLoading } = useFarmerProfile();
-  const legacySchedule = useIrrigationSchedule(true);
+  // false: this component publishes schedule rows itself — avoid double setAppState.
+  const legacySchedule = useIrrigationSchedule(false);
   const [plotName, setPlotName] = useState<string>("");
   const [plotCoords, setPlotCoords] = useState<PlotCoords | null>(null);
   const [cropName, setCropName] = useState<string>("grapes");
@@ -266,6 +267,7 @@ const IrrigationSchedule: React.FC = () => {
   const [plotConfig, setPlotConfig] = useState<IrrigationPlotConfig | null>(
     null,
   );
+  const loadedPlotRef = useRef<string | null>(null);
 
   const getETRange = (etMm: number): "Low" | "Medium" | "High" => {
     if (etMm <= 3.0) return "Low";
@@ -327,7 +329,7 @@ const IrrigationSchedule: React.FC = () => {
       plotKeyFromRecord(selectedPlot) ||
       selectedPlot.fastapi_plot_id ||
       `${selectedPlot.gat_number}_${selectedPlot.plot_number}`;
-    setPlotName(plotId);
+    setPlotName((prev) => (prev === plotId ? prev : plotId));
 
     const cropRaw =
       selectedPlot?.crop_variety ??
@@ -336,12 +338,13 @@ const IrrigationSchedule: React.FC = () => {
       selectedPlot?.farms?.[0]?.crop_type?.crop_variety ??
       profile?.agricultural_summary?.crop_types?.[0] ??
       "grapes";
-    setCropName(cropRaw ? String(cropRaw) : "grapes");
+    const nextCrop = cropRaw ? String(cropRaw) : "grapes";
+    setCropName((prev) => (prev === nextCrop ? prev : nextCrop));
 
     const firstFarm = selectedPlot?.farms?.[0];
     const firstIrrigation = firstFarm?.irrigations?.[0];
     if (firstFarm) {
-      setPlotConfig({
+      const nextConfig: IrrigationPlotConfig = {
         irrigationTypeCode: firstIrrigation?.irrigation_type_code || "flood",
         irrigationType:
           firstIrrigation?.irrigation_type_code === "drip" ? "Drip" : "Flood",
@@ -352,9 +355,25 @@ const IrrigationSchedule: React.FC = () => {
         spacingB: firstFarm?.spacing_b ?? 0,
         pipeWidthInches: firstIrrigation?.pipe_width_inches ?? null,
         distanceMotorToPlot: firstIrrigation?.distance_motor_to_plot_m ?? null,
+      };
+      setPlotConfig((prev) => {
+        if (
+          prev &&
+          prev.irrigationTypeCode === nextConfig.irrigationTypeCode &&
+          prev.motorHp === nextConfig.motorHp &&
+          prev.flowRateLph === nextConfig.flowRateLph &&
+          prev.emittersCount === nextConfig.emittersCount &&
+          prev.spacingA === nextConfig.spacingA &&
+          prev.spacingB === nextConfig.spacingB &&
+          prev.pipeWidthInches === nextConfig.pipeWidthInches &&
+          prev.distanceMotorToPlot === nextConfig.distanceMotorToPlot
+        ) {
+          return prev;
+        }
+        return nextConfig;
       });
     } else {
-      setPlotConfig(null);
+      setPlotConfig((prev) => (prev == null ? prev : null));
     }
 
     try {
@@ -394,13 +413,17 @@ const IrrigationSchedule: React.FC = () => {
         Number.isFinite(latN) &&
         Number.isFinite(lonN)
       ) {
-        setPlotCoords({ lat: latN, lon: lonN });
-        void fetchCurrentRainfall(latN, lonN);
+        setPlotCoords((prev) => {
+          if (prev && prev.lat === latN && prev.lon === lonN) return prev;
+          // Rainfall fetch only when coords first resolve / change.
+          void fetchCurrentRainfall(latN!, lonN!);
+          return { lat: latN!, lon: lonN! };
+        });
       } else {
-        setPlotCoords(null);
+        setPlotCoords((prev) => (prev == null ? prev : null));
       }
     } catch {
-      setPlotCoords(null);
+      setPlotCoords((prev) => (prev == null ? prev : null));
     }
   }, [profile, profileLoading, selectedPlotName]);
 
@@ -480,7 +503,10 @@ const IrrigationSchedule: React.FC = () => {
     let cancelled = false;
 
     const load = async () => {
-      setLoading(true);
+      // Soft refresh for same plot; only show loading shell when plot changes.
+      if (loadedPlotRef.current !== plotName) {
+        setLoading(true);
+      }
       setError(null);
       try {
         const rainPromise = plotCoords
@@ -549,15 +575,34 @@ const IrrigationSchedule: React.FC = () => {
           const existing = Array.isArray(prev.waterRemainSeries)
             ? prev.waterRemainSeries
             : [];
+          const nextPlot = apiResp.plotName || plotName;
           const keepLonger =
             existing.length >= apiResp.days.length &&
             (!prev.waterRemainPlot ||
               String(prev.waterRemainPlot).toLowerCase() ===
-              String(apiResp.plotName || plotName).toLowerCase());
+              String(nextPlot).toLowerCase());
+          const nextSeries = keepLonger ? existing : apiResp.days;
+          const samePlot =
+            String(prev.waterRemainPlot || "").toLowerCase() ===
+            String(nextPlot).toLowerCase();
+          if (
+            samePlot &&
+            Array.isArray(prev.waterRemainSeries) &&
+            prev.waterRemainSeries.length === nextSeries.length &&
+            prev.waterRemainSeries.length > 0 &&
+            String(prev.waterRemainSeries[0]?.day || "") ===
+              String(nextSeries[0]?.day || "") &&
+            String(
+              prev.waterRemainSeries[prev.waterRemainSeries.length - 1]?.day ||
+                "",
+            ) === String(nextSeries[nextSeries.length - 1]?.day || "")
+          ) {
+            return prev;
+          }
           return {
             ...prev,
-            waterRemainSeries: keepLonger ? existing : apiResp.days,
-            waterRemainPlot: apiResp.plotName || plotName,
+            waterRemainSeries: nextSeries,
+            waterRemainPlot: nextPlot,
           };
         });
         if (last7.length) {
@@ -575,7 +620,10 @@ const IrrigationSchedule: React.FC = () => {
         }
         setError(null);
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) {
+          loadedPlotRef.current = plotName;
+          setLoading(false);
+        }
       }
     };
 
@@ -583,14 +631,8 @@ const IrrigationSchedule: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [
-    plotName,
-    plotCoords,
-    cropName,
-    profile?.plots,
-    rainfallMm,
-    setAppState,
-  ]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [plotName, plotCoords?.lat, plotCoords?.lon, cropName]);
 
   // When Soil Moisture finishes loading a longer series, refresh the 7-day table from it.
   useEffect(() => {
@@ -606,9 +648,27 @@ const IrrigationSchedule: React.FC = () => {
 
     const todayStr = todayIsoInTz();
     const last7 = filterPastDays(shared, 7);
-    setRemainDays(
-      mapWaterRemainToScheduleDays(last7, rainByDate, todayStr, rainfallMm),
+    const mapped = mapWaterRemainToScheduleDays(
+      last7,
+      rainByDate,
+      todayStr,
+      rainfallMm,
     );
+    setRemainDays((prev) => {
+      if (
+        prev.length === mapped.length &&
+        prev.every(
+          (row, i) =>
+            row.day === mapped[i].day &&
+            row.etoLossLiters === mapped[i].etoLossLiters &&
+            row.waterRemainLiters === mapped[i].waterRemainLiters &&
+            row.rainfall === mapped[i].rainfall,
+        )
+      ) {
+        return prev;
+      }
+      return mapped;
+    });
   }, [
     appState.waterRemainSeries,
     appState.waterRemainPlot,
@@ -767,12 +827,29 @@ const IrrigationSchedule: React.FC = () => {
 
   useEffect(() => {
     const data = generateScheduleData();
-    if (data.length > 0) {
-      setAppState((prev: any) => ({
+    if (data.length === 0) return;
+    setAppState((prev: any) => {
+      const prevSched = Array.isArray(prev.irrigationScheduleData)
+        ? prev.irrigationScheduleData
+        : [];
+      if (
+        prevSched.length === data.length &&
+        prevSched.length > 0 &&
+        String(prevSched[0]?.isoDate || "") === String(data[0]?.isoDate || "") &&
+        String(prevSched[prevSched.length - 1]?.isoDate || "") ===
+          String(data[data.length - 1]?.isoDate || "") &&
+        Number(prevSched[0]?.irrigationNeedKl) ===
+          Number(data[0]?.irrigationNeedKl) &&
+        Number(prevSched[prevSched.length - 1]?.irrigationNeedKl) ===
+          Number(data[data.length - 1]?.irrigationNeedKl)
+      ) {
+        return prev;
+      }
+      return {
         ...prev,
         irrigationScheduleData: data,
-      }));
-    }
+      };
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     etValue,

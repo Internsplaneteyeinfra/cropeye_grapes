@@ -9,11 +9,17 @@ import {
   type SoilMoistureParsed,
 } from "../utils/soilMoistureApi";
 import {
+  emptyGrapesDashboardMetrics,
+  fetchGrapesPlotDashboardData,
+} from "../utils/grapesEventsBundle";
+import {
   fetchPestDetectionForPlotName,
   fetchRiskAssessmentFromApi,
   generateRiskAssessment,
   type RiskAssessmentResult,
 } from "../components/pestt/meter/riskAssessmentService";
+
+export type OwnerPlotSummaryMetrics = ReturnType<typeof emptyGrapesDashboardMetrics>;
 
 export type IndexPoint = {
   date: string;
@@ -154,6 +160,7 @@ export function useOwnerPlotInsights(plotId: string | null, ctx: PlotInsightCont
   const [indices, setIndices] = useState<Slot<IndexPoint[]>>(emptySlot);
   const [moisture, setMoisture] = useState<Slot<SoilMoistureParsed>>(emptySlot);
   const [risk, setRisk] = useState<Slot<OwnerRisk>>(emptySlot);
+  const [summary, setSummary] = useState<Slot<OwnerPlotSummaryMetrics>>(emptySlot);
   const ctxRef = useRef(ctx);
   ctxRef.current = ctx;
 
@@ -162,12 +169,14 @@ export function useOwnerPlotInsights(plotId: string | null, ctx: PlotInsightCont
       setIndices(emptySlot());
       setMoisture(emptySlot());
       setRisk(emptySlot());
+      setSummary(emptySlot());
       return;
     }
     let cancelled = false;
     setIndices({ data: null, loading: true, error: null });
     setMoisture({ data: null, loading: true, error: null });
     setRisk({ data: null, loading: true, error: null });
+    setSummary({ data: null, loading: true, error: null });
 
     loadIndices(plotId)
       .then((data) => !cancelled && setIndices({ data, loading: false, error: null }))
@@ -182,6 +191,37 @@ export function useOwnerPlotInsights(plotId: string | null, ctx: PlotInsightCont
         !cancelled &&
         setMoisture({ data: null, loading: false, error: "Soil moisture unavailable for this plot." }),
       );
+
+    // Same Events merge path as ManagerFarmDash / OwnerFarmDash (includes GET /grapes/summary).
+    fetchGrapesPlotDashboardData(plotId, null, getEventsBaseUrl(), {
+      get: getCache,
+      set: setCache,
+    })
+      .then((result) => {
+        if (cancelled) return;
+        setSummary({ data: result.metrics, loading: false, error: null });
+        // Prefer bundle indices when local indices failed / empty.
+        setIndices((prev) => {
+          if (prev.data && prev.data.length > 0) return prev;
+          const mapped: IndexPoint[] = (result.lineChartData || []).map((p) => ({
+            date: p.date,
+            growth: Number.isFinite(Number(p.growth)) ? Number(p.growth) : null,
+            stress: Number.isFinite(Number(p.stress)) ? Number(p.stress) : null,
+            water: Number.isFinite(Number(p.water)) ? Number(p.water) : null,
+            moisture: Number.isFinite(Number(p.moisture)) ? Number(p.moisture) : null,
+          }));
+          if (mapped.length === 0) return prev;
+          return { data: mapped, loading: false, error: null };
+        });
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setSummary({
+          data: null,
+          loading: false,
+          error: "Plot summary (/grapes/summary) unavailable for this plot.",
+        });
+      });
 
     const riskTimeout = new Promise<null>((_, reject) => {
       window.setTimeout(() => reject(new Error("risk timeout")), 45_000);
@@ -205,5 +245,5 @@ export function useOwnerPlotInsights(plotId: string | null, ctx: PlotInsightCont
     };
   }, [plotId]);
 
-  return { indices, moisture, risk };
+  return { indices, moisture, risk, summary };
 }

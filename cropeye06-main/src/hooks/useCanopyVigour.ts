@@ -3,7 +3,11 @@ import { getCache, setCache } from "../utils/cache";
 import { getGrapesAdminBaseUrl } from "../utils/serviceUrls";
 import { grapesPlotFormBody } from "../utils/grapesEventsBundle";
 import { toBackendPlotName } from "../utils/plotName";
-import { parseCanopyVigourPixelSummary, type VigourPixelPct } from "../utils/canopyVigour";
+import {
+  fetchCanopyVigourAverage,
+  parseCanopyVigourPixelSummary,
+  type VigourPixelPct,
+} from "../utils/canopyVigour";
 
 const inflight = new Map<string, Promise<unknown>>();
 
@@ -67,6 +71,53 @@ export function useCanopyVigour(plotId: string | null) {
       cancelled = true;
     };
   }, [plotId]);
+
+  return { data, loading, error };
+}
+
+/**
+ * Portfolio average for Owner dashboard (no plot selected).
+ * GET https://cropeye-grapes-admin-production.up.railway.app/grapes/canopy-vigour/average
+ */
+export function useCanopyVigourAverage(enabled = true) {
+  const [data, setData] = useState<VigourPixelPct | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!enabled) {
+      setData(null);
+      setLoading(false);
+      setError(null);
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    // Endpoint often needs 45–90s (Railway cold start). Keep loading until done.
+    fetchCanopyVigourAverage()
+      .then((parsed) => {
+        if (cancelled) return;
+        setData(parsed);
+        setError(
+          parsed
+            ? null
+            : "Canopy vigour average is unavailable right now.",
+        );
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setData(null);
+          setError("Canopy vigour average is unavailable right now.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [enabled]);
 
   return { data, loading, error };
 }

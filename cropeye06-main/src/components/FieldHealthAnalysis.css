@@ -1,4 +1,4 @@
-﻿/* Field Score — clean ring + count-up animation */
+/* Field Score — clean ring + count-up animation */
 
 .field-score-card {
   position: relative;
@@ -25,7 +25,8 @@
 
 .field-score-plot-fade,
 .field-score-loading {
-  animation: field-score-fade-in 0.4s ease both;
+  /* No fade-in — replaying this on sibling Month-tab updates looked like pulse/flicker */
+  animation: none;
 }
 
 .field-score-gauge {
@@ -58,7 +59,9 @@
 }
 
 .field-score-gauge.is-revealed .field-score-gauge-glow {
-  animation: field-score-glow-pulse 2.6s ease-in-out infinite;
+  /* Static glow — infinite pulse looked like window flicker on the farmer home map */
+  opacity: 0.45;
+  transform: scale(1);
 }
 
 .field-score-arc-main {

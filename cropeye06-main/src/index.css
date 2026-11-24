@@ -374,11 +374,49 @@ iframe {
 
 /* Owner portfolio map: Map.css flattens every Leaflet pane to z-index 100 on desktop,
    which can put tiles over plot shapes. Restore the default pane order here. */
+.owner-portfolio-map {
+  isolation: isolate;
+}
+.owner-portfolio-map .leaflet-container {
+  width: 100% !important;
+  height: 100% !important;
+  min-height: 320px !important;
+  background: #cbd5e1;
+  z-index: 0 !important;
+}
+.owner-portfolio-map .leaflet-map-pane { z-index: 1 !important; }
 .owner-portfolio-map .leaflet-tile-pane { z-index: 200 !important; }
 .owner-portfolio-map .leaflet-overlay-pane { z-index: 400 !important; }
+.owner-portfolio-map .leaflet-shadow-pane { z-index: 500 !important; }
 .owner-portfolio-map .leaflet-marker-pane { z-index: 600 !important; }
 .owner-portfolio-map .leaflet-tooltip-pane { z-index: 650 !important; }
 .owner-portfolio-map .leaflet-popup-pane { z-index: 700 !important; }
+.owner-portfolio-map .leaflet-control-container { z-index: 800 !important; }
+.owner-portfolio-map .leaflet-interactive {
+  z-index: auto !important;
+}
+
+/* Manager Farm Crop Status map — same Leaflet sizing/pane rules as Owner portfolio. */
+.manager-farm-map {
+  isolation: isolate;
+}
+.manager-farm-map .leaflet-container {
+  width: 100% !important;
+  height: 100% !important;
+  min-height: 480px !important;
+  background: #cbd5e1;
+  z-index: 0 !important;
+}
+.manager-farm-map .leaflet-map-pane { z-index: 1 !important; }
+.manager-farm-map .leaflet-tile-pane { z-index: 200 !important; }
+.manager-farm-map .leaflet-overlay-pane { z-index: 400 !important; }
+.manager-farm-map .leaflet-marker-pane { z-index: 600 !important; }
+.manager-farm-map .leaflet-tooltip-pane { z-index: 650 !important; }
+.manager-farm-map .leaflet-popup-pane { z-index: 700 !important; }
+.manager-farm-map .leaflet-control-container { z-index: 800 !important; }
+.manager-farm-map .leaflet-interactive {
+  z-index: auto !important;
+}
 
 /* Premium Sidebar Glassmorphism */
 .sidebar-glass {

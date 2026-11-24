@@ -1,5 +1,5 @@
 import { soilMetricsFromAgroPlotRow } from "./grapesEventsBundle";
-import { grapeVarietyLabel } from "./grapeVarieties";
+import { resolveFarmOrFarmerVariety } from "./grapeVarieties";
 
 export const HECTARES_TO_ACRES = 2.47105;
 
@@ -48,14 +48,91 @@ export function extractFarmers(officer: any): any[] {
   );
 }
 
+/**
+ * True for a real grapes plot/farm registration — false for FO/user shells,
+ * empty stubs, and person rows that sometimes leak into plot arrays.
+ */
+export function isRegisteredGrapesPlot(plot: any): boolean {
+  if (!plot || typeof plot !== "object") return false;
+
+  const role = String(
+    plot.role ?? plot.role_name ?? plot.role_display ?? "",
+  ).toLowerCase();
+  if (
+    role.includes("officer") ||
+    role.includes("manager") ||
+    role.includes("owner") ||
+    role.includes("admin")
+  ) {
+    return false;
+  }
+  if (plot.password != null || plot.plain_password != null) return false;
+
+  const fastapi = String(plot.fastapi_plot_id ?? "").trim();
+  if (fastapi) return true;
+
+  const gat = String(plot.gat_number ?? plot.Group_Gat_No ?? "").trim();
+  const num = String(plot.plot_number ?? plot.Gat_No_Id ?? "").trim();
+  if (gat && num) return true;
+
+  const name = String(plot.plot_name ?? plot.plot_id ?? "").trim();
+  if (name && /\d/.test(name) && /[_\-/]/.test(name)) return true;
+
+  const boundary = boundaryFromPlot(plot);
+  if (boundary && boundary.length >= 3) return true;
+
+  // Person-shaped row with no plot identity (FO/user mistaken for a plot).
+  const looksLikePerson =
+    Boolean(plot.first_name || plot.last_name || plot.username) &&
+    !plot.farmer &&
+    !plot.farmer_details &&
+    !fastapi &&
+    !(gat && num) &&
+    !name;
+  if (looksLikePerson) return false;
+
+  const area = Number(
+    plot.area_acres ?? plot.area_in_acres ?? plot.plot_area ?? plot.area,
+  );
+  const hasPlace = Boolean(
+    String(plot.district ?? "").trim() ||
+      String(plot.taluka ?? "").trim() ||
+      String(plot.village ?? "").trim(),
+  );
+  if (Number.isFinite(area) && area > 0 && hasPlace) return true;
+
+  // Industry / hierarchy plot with location or linked farmer.
+  if (plot.id != null && String(plot.id).trim() !== "") {
+    if (hasPlace) return true;
+    if (plot.farmer || plot.farmer_id || plot.farmer_details) return true;
+  }
+
+  return false;
+}
+
+function isSyntheticFarmerRow(farmer: any): boolean {
+  if (!farmer || typeof farmer !== "object") return true;
+  const id = String(farmer.id ?? farmer.farmer_id ?? "");
+  if (id === `${UNASSIGNED_TEAM_ID}-farmer`) return true;
+  if (id.startsWith("industry-unassigned")) return true;
+  const name = `${farmer.first_name ?? ""} ${farmer.last_name ?? ""}`
+    .trim()
+    .toLowerCase();
+  if (name === "farmer linked" || name === "farmer not linked") return true;
+  return false;
+}
+
 export function extractPlots(farmer: any): any[] {
   const direct = pickArray(farmer?.plots, farmer?.plot_list, farmer?.plot);
-  if (direct.length > 0) return direct;
+  if (direct.length > 0) return direct.filter(isRegisteredGrapesPlot);
   // Grapes: farmer.farms may be the plot rows (no nested plots[])
   const farms = pickArray(farmer?.farms, farmer?.farm_list);
   if (farms.length === 0) return [];
-  const nestedPlots = farms.flatMap((f: any) => pickArray(f?.plots, f?.plot_list));
-  return nestedPlots.length > 0 ? nestedPlots : farms;
+  const nestedPlots = farms.flatMap((f: any) =>
+    pickArray(f?.plots, f?.plot_list),
+  );
+  const candidates = nestedPlots.length > 0 ? nestedPlots : farms;
+  return candidates.filter(isRegisteredGrapesPlot);
 }
 
 /** Prefer plot.farms; if missing, treat the plot itself as one farm row. */
@@ -165,6 +242,7 @@ export type OwnerAgroMetrics = {
   organicCarbon: number | null;
   daysToHarvest: number | null;
   biomass: number | null;
+  fieldScore: number | null;
   areaAcres: number | null;
   status: string;
   plantationDate: string | null;
@@ -182,6 +260,15 @@ export function readAgroMetrics(plotRow: any): OwnerAgroMetrics | null {
   const { soilPH, organicCarbonDensity } = soilMetricsFromAgroPlotRow(plotRow);
   const days = toFiniteNumber(row.days_to_harvest);
   const biomass = toFiniteNumber(row.biomass?.mean ?? row.biomass);
+  const fieldScoreObj =
+    row.field_score && typeof row.field_score === "object" ? row.field_score : null;
+  const fieldScore =
+    toFiniteNumber(row.field_score) ??
+    toFiniteNumber(fieldScoreObj?.average) ??
+    toFiniteNumber(fieldScoreObj?.mean) ??
+    toFiniteNumber(fieldScoreObj?.value) ??
+    toFiniteNumber(row.overall_health) ??
+    toFiniteNumber(row.health_score);
   const geometry = plotRow.geometry ?? row.geometry;
   const ring = Array.isArray(geometry?.coordinates?.[0])
     ? (geometry.coordinates[0] as number[][])
@@ -194,6 +281,7 @@ export function readAgroMetrics(plotRow: any): OwnerAgroMetrics | null {
     organicCarbon: organicCarbonDensity,
     daysToHarvest: days != null && days >= 0 ? days : null,
     biomass,
+    fieldScore,
     areaAcres: toFiniteNumber(row.area_acres ?? row.soil?.area_acres),
     status: normalizeGrapesStatus(
       row.harvest_status ??
@@ -225,7 +313,15 @@ export type OwnerPlotRecord = {
   state: string;
   areaAcres: number;
   cropType: string | null;
+  /** Display label from Farm/farmer crop_variety API field only. */
   variety: string | null;
+  /** Raw API crop_variety code (e.g. thompson, crimson_seedless). */
+  cropVarietyCode?: string | null;
+  varietyType?: string | null;
+  varietySubtype?: string | null;
+  varietyTiming?: string | null;
+  /** Optional "subtype / timing" secondary line. */
+  varietySecondary?: string | null;
   plantationDate: string | null;
   boundary: [number, number][] | null;
   center: [number, number] | null;
@@ -288,6 +384,21 @@ function personName(person: any, fallback: string): string {
 function text(...values: unknown[]): string {
   for (const v of values) {
     if (typeof v === "string" && v.trim()) return v.trim();
+    if (typeof v === "number" && Number.isFinite(v)) return String(v);
+    if (v && typeof v === "object" && !Array.isArray(v)) {
+      const obj = v as Record<string, unknown>;
+      const nested = text(
+        obj.crop_variety,
+        obj.variety_display,
+        obj.variety,
+        obj.grafted_variety,
+        obj.label,
+        obj.name,
+        obj.value,
+        obj.code,
+      );
+      if (nested) return nested;
+    }
   }
   return "";
 }
@@ -383,7 +494,9 @@ export function buildOwnerPlotRecords(fieldOfficers: any[], managers: any[]): Ow
     const fieldOfficerName = personName(officer, "Field officer");
 
     extractFarmers(officer).forEach((farmer: any) => {
+      if (isSyntheticFarmerRow(farmer)) return;
       extractPlots(farmer).forEach((plot: any) => {
+        if (!isRegisteredGrapesPlot(plot)) return;
         const record = plotRecord(plot, farmer, {
           fieldOfficerId,
           fieldOfficerName,
@@ -439,7 +552,18 @@ export function buildOwnerFarmerRecords(fieldOfficers: any[], managers: any[]): 
     const fieldOfficerName = personName(officer, "Field officer");
 
     extractFarmers(officer).forEach((farmer: any) => {
-      if (String(farmer?.id) === `${UNASSIGNED_TEAM_ID}-farmer`) return;
+      if (isSyntheticFarmerRow(farmer)) return;
+      // Skip FO/manager users that sometimes appear nested as "farmers".
+      const role = String(
+        farmer?.role ?? farmer?.role_name ?? farmer?.role_display ?? "",
+      ).toLowerCase();
+      if (
+        role.includes("officer") ||
+        role.includes("manager") ||
+        role.includes("owner")
+      ) {
+        return;
+      }
       const name = personName(farmer, "Farmer");
       const firstPlot = extractPlots(farmer)[0];
       const record: OwnerFarmerRecord = {
@@ -528,25 +652,24 @@ function plotRecord(plot: any, farmer: any, ctx: PlotContext): OwnerPlotRecord {
       plot?.crop_type_display,
       plot?.crop_name,
     ) || null,
-    variety: (() => {
-      // Registration saves the variety on farm.crop_type.crop_variety (same field the farmer profile shows).
-      const raw = text(
-        ...farms.map((f: any) => f?.crop_type?.crop_variety),
-        firstFarm?.plantation?.grafted_variety,
-        firstFarm?.grafted_variety,
-        firstFarm?.variety_display,
-        firstFarm?.variety,
-        firstFarm?.crop_variety,
-        firstFarm?.crop_type?.variety,
-        plot?.variety,
-        plot?.crop_variety,
-        plot?.grafted_variety,
-        farmer?.variety_display,
-        farmer?.variety,
-        farmer?.crop_variety,
-        farmer?.grafted_variety,
+    ...(() => {
+      // Backend stores variety on Farm: crop_variety (+ type/subtype/timing).
+      // Mapping: farm.crop_variety || farmer.crop_variety || null (UI shows "Not reported").
+      const farmerFarms = pickArray(farmer?.farms, farmer?.farm_list);
+      const resolved = resolveFarmOrFarmerVariety(
+        firstFarm,
+        farmer,
+        ...farms,
+        ...farmerFarms,
       );
-      return raw ? grapeVarietyLabel(raw) : null;
+      return {
+        variety: resolved.code ? resolved.label : null,
+        cropVarietyCode: resolved.code,
+        varietyType: resolved.varietyType,
+        varietySubtype: resolved.varietySubtype,
+        varietyTiming: resolved.varietyTiming,
+        varietySecondary: resolved.secondary,
+      };
     })(),
     plantationDate:
       text(

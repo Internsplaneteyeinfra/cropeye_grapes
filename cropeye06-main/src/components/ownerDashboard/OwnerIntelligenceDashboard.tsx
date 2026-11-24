@@ -1,25 +1,25 @@
 import React, { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import {
   ArrowLeft,
-  ChevronDown,
+  BarChart3,
   CloudSun,
   Droplets,
-  FileCheck2,
+  Gauge,
   Grape,
   Layers,
+  Leaf,
   Loader2,
   MapPin,
   Map as MapIcon,
   Route,
-  ScanLine,
   Sprout,
   Sun,
   Tractor,
   Users,
   UserCheck,
+  UserRound,
   Warehouse,
   Wheat,
-  X,
 } from "lucide-react";
 import {
   Bar,
@@ -56,11 +56,7 @@ import LightIntensityCard from "../LightIntensityCard";
 import OwnerUnitLanding from "./OwnerUnitLanding";
 import OwnerAgroclimate from "./OwnerAgroclimate";
 import OwnerAlertsPanel from "./OwnerAlertsPanel";
-import OwnerCanopyPanel, {
-  deriveWaterInsight,
-  indexReading,
-  WaterInsightMessage,
-} from "./OwnerCanopyPanel";
+import OwnerCanopyPanel from "./OwnerCanopyPanel";
 import { activeFarmerStats } from "../../utils/ownerActivity";
 import { pruningOverview, type PlotPruningDates } from "../../utils/pruningOverview";
 import OwnerPruningOverview from "./OwnerPruningOverview";
@@ -69,7 +65,12 @@ import OwnerFarmerTable from "./OwnerFarmerTable";
 import { useOwnerScopeHealth } from "../../hooks/useOwnerScopeHealth";
 import { useGrapesStage } from "../../hooks/useGrapesStage";
 import { useOwnerSeasonStages } from "../../hooks/useOwnerSeasonStages";
-import { SATELLITE_STALE_DAYS } from "../../utils/dataAvailability";
+import { useGrapesSummaryAverages } from "../../hooks/useGrapesSummaryAverages";
+import {
+  BRIX_FROM_DAY,
+  SATELLITE_STALE_DAYS,
+  YIELD_FROM_DAY,
+} from "../../utils/dataAvailability";
 import { buildPlotAlerts, buildScopeAlerts } from "../../utils/ownerAlerts";
 import OwnerScopeSelector, {
   SCOPE_ALL,
@@ -84,6 +85,8 @@ import OwnerScopeSelector, {
 import {
   Card,
   DashHero,
+  DashMetricCard,
+  DashStatTile,
   EmptyState,
   OD_KPI,
   OD_THEME,
@@ -96,7 +99,6 @@ import {
 } from "./ownerDashboardUi";
 import OwnerLocationDistancePanel from "./OwnerLocationDistancePanel";
 import CertificationTimeline from "./CertificationTimeline";
-import RegistrationOcrPanel from "./RegistrationOcrPanel";
 import { loadOwnerStorageLocation } from "../../utils/ownerLocationDistance";
 
 type Props = {
@@ -121,7 +123,7 @@ function brixBins(values: number[]): { label: string; min: number; max: number }
   return bins;
 }
 
-const STAGE_COLORS = ["#16a34a", "#f59e0b", "#3b82f6", "#a855f7", "#ec4899", "#14b8a6", "#ef4444", "#84cc16"];
+const STAGE_COLORS = ["#16a34a", "#ca8a04", "#0d9488", "#2563eb", "#db2777", "#65a30d", "#ea580c", "#0891b2"];
 
 const PH_BANDS: { label: string; min: number; max: number; color: string }[] = [
   { label: "Acidic (< 6.5)", min: -Infinity, max: 6.5, color: "#f59e0b" },
@@ -129,17 +131,20 @@ const PH_BANDS: { label: string; min: number; max: number; color: string }[] = [
   { label: "Alkaline (> 7.5)", min: 7.5, max: Infinity, color: "#6366f1" },
 ];
 
-const ScopeMetricStat: React.FC<{ label: string; value: string; loading: boolean }> = ({
-  label,
-  value,
-  loading,
-}) => (
-  <div className={`${OD_TILE} min-w-0 px-3 py-2`}>
-    <p className="truncate text-[11px] uppercase tracking-wide text-[#5b7468]">{label}</p>
-    <p className="truncate text-sm font-semibold tabular-nums text-slate-900">
-      {loading ? <Loader2 className="h-4 w-4 animate-spin text-slate-400" /> : value}
-    </p>
-  </div>
+const ScopeMetricStat: React.FC<{
+  label: string;
+  value: string;
+  loading: boolean;
+  icon?: React.ReactNode;
+  industry?: string | null;
+}> = ({ label, value, loading, icon, industry }) => (
+  <DashStatTile
+    label={label}
+    value={value}
+    loading={loading}
+    icon={icon}
+    industry={industry}
+  />
 );
 
 function averageCenter(plots: OwnerPlotRecord[]): [number, number] | null {
@@ -154,6 +159,8 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
   const portfolio = useOwnerPortfolio();
   const { plots, loading, error, agroState } = portfolio;
   const agroLoading = agroState === "loading";
+  /** Industry AVG brix + biomass from GET /grapes/summary. */
+  const grapesSummaryAvg = useGrapesSummaryAverages(true);
 
   const [unitKey, setUnitKey] = useState<string | null>(null);
   const [district, setDistrict] = useState<string>(ALL);
@@ -163,18 +170,22 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
   const [variety, setVariety] = useState<string>(ALL);
   const [areaBucket, setAreaBucket] = useState<string>(ALL);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
-  const locationScopeReady = district !== ALL && taluka !== ALL;
-  const overviewLoading = loading || agroLoading || !locationScopeReady;
-  const [colorMode, setColorMode] = useState<MapColorMode>("stage");
+  // Show unit / selection averages immediately — do not wait for district → taluka.
+  const overviewLoading = loading || agroLoading;
+  const summaryMetricsLoading =
+    overviewLoading ||
+    (grapesSummaryAvg.loading && grapesSummaryAvg.data == null);
+  // Default map layer = Growth (analyze_Growth NDVI tiles), zoomed to farm cluster.
+  const [colorMode, setColorMode] = useState<MapColorMode>("growth");
+  // Show NDVI (Growth) only by default — other indices stay hidden until toggled.
   const [visibleIndexLines, setVisibleIndexLines] = useState({
     growth: true,
-    stress: true,
-    water: true,
-    moisture: true,
+    stress: false,
+    water: false,
+    moisture: false,
   });
   const [storageDistanceOpen, setStorageDistanceOpen] = useState(false);
   const [certificationTimelineOpen, setCertificationTimelineOpen] = useState(false);
-  const [registrationToolsOpen, setRegistrationToolsOpen] = useState(false);
   const [storagePinSaved, setStoragePinSaved] = useState(
     () => !!loadOwnerStorageLocation().storage,
   );
@@ -199,6 +210,14 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
     setSelectedKey(null);
     if (unitKey) window.scrollTo({ top: 0, behavior: "smooth" });
   }, [unitKey]);
+
+  // Court/storage + Open Profile are farmer-only; close them if farmer filter is cleared.
+  useEffect(() => {
+    if (farmer === ALL) {
+      setStorageDistanceOpen(false);
+      setCertificationTimelineOpen(false);
+    }
+  }, [farmer]);
 
   const stateName = useMemo(() => dominantState(unitPlots), [unitPlots]);
   const overall = useMemo(() => summarizePlots(unitPlots), [unitPlots]);
@@ -291,48 +310,27 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
     );
   }, [portfolio.farmers, unitKey, district, taluka, farmer, variety, areaBucket]);
 
-  // Plot drill-down only after District → Taluka → Farmer are chosen (not on "All").
-  const selectionReady = locationScopeReady && farmer !== ALL;
+  // Plots available in scope — never auto-select; user must pick a plot.
+  const selectionReady = filtered.length > 0;
 
   useEffect(() => {
-    if (!selectionReady || filtered.length === 0) {
+    if (!selectionReady) {
       setSelectedKey(null);
       return;
     }
-    if (selectedKey && filtered.some((p) => p.key === selectedKey)) return;
-    const ranked = [...filtered].sort(
-      (a, b) => (b.agro?.yieldTPerAcre ?? -1) - (a.agro?.yieldTPerAcre ?? -1),
-    );
-    setSelectedKey(ranked[0].key);
+    // Drop selection only when the chosen plot leaves the current filter.
+    if (selectedKey && !filtered.some((p) => p.key === selectedKey)) {
+      setSelectedKey(null);
+    }
   }, [filtered, selectedKey, selectionReady]);
 
   const selectedPlot = useMemo(
     () =>
-      selectionReady
+      selectedKey
         ? filtered.find((p) => p.key === selectedKey) ?? null
         : null,
-    [filtered, selectedKey, selectionReady],
+    [filtered, selectedKey],
   );
-  const selectedFarmerPhone = useMemo(() => {
-    if (!selectionReady || !selectedPlot) return null;
-    const fromPlot = selectedPlot.farmerPhone?.trim();
-    if (fromPlot) return fromPlot;
-    const key = plotFarmerKey(selectedPlot);
-    return (
-      scopeFarmers.find((f) => f.key === key)?.phone?.trim() ||
-      portfolio.farmers.find((f) => f.key === key)?.phone?.trim() ||
-      null
-    );
-  }, [selectionReady, selectedPlot, scopeFarmers, portfolio.farmers]);
-  const selectedFarmerFarmIds = useMemo(() => {
-    if (!selectionReady || !selectedPlot) return [] as number[];
-    const key = plotFarmerKey(selectedPlot);
-    const ids = filtered
-      .filter((p) => plotFarmerKey(p) === key)
-      .map((p) => p.farmId)
-      .filter((id): id is number => id != null && id > 0);
-    return [...new Set(ids)];
-  }, [selectionReady, selectedPlot, filtered]);
   const farmDashPlot = useMemo(
     () =>
       selectedPlot?.plotId
@@ -343,6 +341,7 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
             farmerName: selectedPlot.farmerName,
             cropType: selectedPlot.cropType,
             variety: selectedPlot.variety,
+            varietySecondary: selectedPlot.varietySecondary ?? null,
         }
         : null,
     [selectedPlot],
@@ -426,21 +425,58 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
     [filtered, selectedPlot, district, farmer],
   );
 
-  const indexSeries = useMemo(
-    () => (insights.indices.data ?? []).slice(-24),
-    [insights.indices.data],
-  );
   const band = moistureBandForCrop("grapes");
-  const moisture = insights.moisture.data;
-  const ndmiReading = useMemo(
-    () => indexReading(insights.indices.data ?? [], "stress"),
-    [insights.indices.data],
-  );
-  const waterInsight = deriveWaterInsight(
-    moisture?.currentMoisture ?? null,
-    ndmiReading?.latest ?? null,
-    band,
-  );
+  const risk = insights.risk.data;
+  const scopeHealth = useOwnerScopeHealth(filtered, { key: selectedKey, risk }, unitPlots);
+
+  /** Plot series when selected; otherwise mean indices across scope (AVG view). */
+  const indexSeries = useMemo(() => {
+    if (selectedPlot) {
+      return (insights.indices.data ?? []).slice(-24);
+    }
+    return scopeHealth.averageIndexSeries.series.slice(-24);
+  }, [
+    selectedPlot,
+    insights.indices.data,
+    scopeHealth.averageIndexSeries.series,
+  ]);
+
+  /** CCI AVG: prefer /grapes/summary, else latest mean NDVI across scope (same as FO/Manager). */
+  const cciAverage = useMemo(() => {
+    if (grapesSummaryAvg.data?.cci != null) return grapesSummaryAvg.data.cci;
+    const series = scopeHealth.averageIndexSeries.series;
+    for (let i = series.length - 1; i >= 0; i -= 1) {
+      const g = series[i]?.growth;
+      if (g != null && Number.isFinite(g)) return Number(g.toFixed(3));
+    }
+    if (selectedPlot && insights.indices.data?.length) {
+      const pts = insights.indices.data;
+      for (let i = pts.length - 1; i >= 0; i -= 1) {
+        const g = pts[i]?.growth;
+        if (g != null && Number.isFinite(g)) return Number(g.toFixed(3));
+      }
+    }
+    return null;
+  }, [
+    grapesSummaryAvg.data?.cci,
+    scopeHealth.averageIndexSeries.series,
+    selectedPlot,
+    insights.indices.data,
+  ]);
+
+  /** Plot moisture when selected; otherwise mean soil moisture across all farmers in scope. */
+  const moisture = useMemo(() => {
+    if (selectedPlot) return insights.moisture.data;
+    const avg = scopeHealth.averageMoisture;
+    if (avg.currentMoisture == null || avg.plotsWithMoisture === 0) return null;
+    return {
+      plotName: "AVG",
+      currentMoisture: avg.currentMoisture,
+      stack: avg.stack,
+      raw: null,
+    };
+  }, [selectedPlot, insights.moisture.data, scopeHealth.averageMoisture]);
+
   const moistureSeries = useMemo(
     () =>
       (moisture?.stack ?? []).slice(-10).map((d) => ({
@@ -457,8 +493,6 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
         : moisture.currentMoisture > band.maxOptimal
           ? { label: "Above optimal — risk of waterlogging", tone: "text-sky-700" }
           : { label: "Within optimal range", tone: "text-emerald-700" };
-
-  const risk = insights.risk.data;
   const plotAlerts = useMemo(
     () =>
       selectedPlot
@@ -470,11 +504,18 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
             band,
             risk,
           })
-        : [],
-    [selectedPlot, filtered, insights.indices.data, moisture, band, risk],
+        : scopeHealth.allPlotAlerts,
+    [
+      selectedPlot,
+      filtered,
+      insights.indices.data,
+      moisture,
+      band,
+      risk,
+      scopeHealth.allPlotAlerts,
+    ],
   );
   const scopeAlerts = useMemo(() => buildScopeAlerts(filtered), [filtered]);
-  const scopeHealth = useOwnerScopeHealth(filtered, { key: selectedKey, risk }, unitPlots);
   const scopeMetricStats = useMemo(() => {
     const spread = (values: (number | null | undefined)[]) => {
       const valid = values.filter((value): value is number => value != null && Number.isFinite(value));
@@ -486,16 +527,41 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
     };
     return {
       brix: spread(filtered.map((plot) => plot.agro?.brix)),
-      recovery: spread(filtered.map((plot) => plot.agro?.recovery)),
       biomass: spread(filtered.map((plot) => plot.agro?.biomass)),
-      plotsWithAlerts: filtered.filter((plot) => {
-        const status = scopeHealth.health.get(plot.key)?.status;
-        return status === "Immediate action" || status === "Stressed";
-      }).length,
+      fieldScore: spread(filtered.map((plot) => plot.agro?.fieldScore)),
+      daysToHarvest: spread(filtered.map((plot) => plot.agro?.daysToHarvest)),
     };
-  }, [filtered, scopeHealth.health]);
+  }, [filtered]);
   const selectedStage = useGrapesStage(selectedPlot?.plotId || null);
   const seasonStages = useOwnerSeasonStages(useMemo(() => unitPlots.map((p) => p.plotId), [unitPlots]));
+
+  /** Berry / Brix schedule vs current season day for the selected scope. */
+  const brixBerryCard = useMemo(() => {
+    const daps = filtered
+      .map((plot) => seasonStages.stages.get(plot.plotId)?.daysAfterFruitPruning)
+      .filter((d): d is number => d != null && Number.isFinite(d) && d >= 0);
+    const avgDap =
+      daps.length > 0
+        ? daps.reduce((sum, d) => sum + d, 0) / daps.length
+        : null;
+    const berryLeft =
+      avgDap == null ? null : Math.max(0, Math.round(YIELD_FROM_DAY - avgDap));
+    const brixLeft =
+      avgDap == null ? null : Math.max(0, Math.round(BRIX_FROM_DAY - avgDap));
+    const harvestLeft =
+      scopeMetricStats.daysToHarvest.average != null
+        ? Math.max(0, Math.round(scopeMetricStats.daysToHarvest.average))
+        : brixLeft;
+    return {
+      berryRequired: YIELD_FROM_DAY,
+      brixRequired: BRIX_FROM_DAY,
+      berryLeft,
+      brixLeft,
+      totalEstimated: harvestLeft,
+      avgDap: avgDap != null ? Math.round(avgDap) : null,
+      loading: seasonStages.loading && daps.length === 0,
+    };
+  }, [filtered, seasonStages.stages, seasonStages.loading, scopeMetricStats.daysToHarvest.average]);
   const farmerActivity = useMemo(() => {
     const foundation = new Map<string, boolean | null>();
     unitPlots.forEach((p) => {
@@ -524,9 +590,25 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
     );
     return pruningOverview(filtered, plotFarmerKey, dates, seasonStages.failed);
   }, [filtered, seasonStages.stages, seasonStages.failed]);
-  /** Backend crop status when any plot reports one; otherwise each plot's current stage from /grapes/stages. */
+  /**
+   * Prefer GET /grapes/summary `growth_stage_summary` (same avg source as biomass/brix).
+   * Fall back to crop status, then per-plot /grapes/stages counts.
+   */
   const cropChart = useMemo(() => {
-    if (statusData.some((d) => d.name !== "Not reported")) return { source: "status" as const, data: statusData };
+    const summaryStages = grapesSummaryAvg.data?.growthStageSummary;
+    if (summaryStages && summaryStages.rows.length > 0) {
+      return {
+        source: "summary" as const,
+        data: summaryStages.rows.map((row, i) => ({
+          name: row.stage,
+          value: row.count,
+          fill: STAGE_COLORS[i % STAGE_COLORS.length],
+        })),
+      };
+    }
+    if (statusData.some((d) => d.name !== "Not reported")) {
+      return { source: "status" as const, data: statusData };
+    }
     const counts = new Map<string, number>();
     filtered.forEach((p) => {
       const s = seasonStages.stages.get(p.plotId);
@@ -548,7 +630,13 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
           : STAGE_COLORS[i++ % STAGE_COLORS.length],
       }));
     return { source: "stage" as const, data };
-  }, [statusData, filtered, seasonStages.stages, seasonStages.failed]);
+  }, [
+    grapesSummaryAvg.data?.growthStageSummary,
+    statusData,
+    filtered,
+    seasonStages.stages,
+    seasonStages.failed,
+  ]);
   if (!unitKey) {
     return (
       <OwnerUnitLanding
@@ -607,29 +695,30 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
               </p>
             </div>
           </div>
-          <div className="flex w-full shrink-0 flex-wrap items-center justify-end gap-2 sm:w-auto">
-            <button
-              type="button"
-              onClick={() => setStorageDistanceOpen(true)}
-              title="Set court/storage location and calculate road distance to a plot"
-              className="inline-flex items-center justify-center gap-2 rounded-xl bg-white/15 px-3 py-2 text-sm font-semibold text-white ring-1 ring-white/25 transition hover:bg-white/25"
-              style={{ minHeight: 0 }}
-            >
-              <Warehouse className="h-4 w-4 shrink-0" />
-              <span className="hidden sm:inline">Court / storage → plot</span>
-              <span className="sm:hidden">Storage distance</span>
-              <Route className="h-4 w-4 shrink-0 opacity-80" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setRegistrationToolsOpen(true)}
-              className="inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-xl border border-white/35 bg-white/15 px-4 py-2 text-sm font-semibold text-white shadow-sm transition duration-150 hover:border-white/60 hover:bg-white/25 hover:shadow-md active:scale-[0.98] active:bg-white/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-emerald-800"
-            >
-              <FileCheck2 className="h-4 w-4 shrink-0" />
-              Registration
-              <ChevronDown className="h-4 w-4 shrink-0" aria-hidden="true" />
-            </button>
-          </div>
+          {farmer !== ALL && (
+            <div className="flex w-full shrink-0 flex-wrap items-center justify-end gap-2 sm:w-auto">
+              <button
+                type="button"
+                onClick={() => setStorageDistanceOpen(true)}
+                title="Set court/storage location and calculate road distance to a plot"
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-white/15 px-3 py-2 text-sm font-semibold text-white ring-1 ring-white/25 transition hover:bg-white/25"
+                style={{ minHeight: 0 }}
+              >
+                <Warehouse className="h-4 w-4 shrink-0" />
+                <span className="hidden sm:inline">Court / storage → plot</span>
+                <span className="sm:hidden">Storage distance</span>
+                <Route className="h-4 w-4 shrink-0 opacity-80" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setCertificationTimelineOpen(true)}
+                className="inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-xl border border-white/35 bg-white/15 px-4 py-2 text-sm font-semibold text-white shadow-sm transition duration-150 hover:border-white/60 hover:bg-white/25 hover:shadow-md active:scale-[0.98] active:bg-white/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-emerald-800"
+              >
+                <UserRound className="h-4 w-4 shrink-0" />
+                Open Profile
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="mt-5 grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7">
@@ -699,95 +788,6 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
         )}
       </DashHero>
 
-      {registrationToolsOpen && (
-        <div
-          className="fixed inset-0 z-[999900] h-dvh overflow-y-auto bg-white"
-          role="presentation"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setRegistrationToolsOpen(false);
-          }}
-        >
-          <section
-            id="owner-registration-tools"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="owner-registration-title"
-            className="flex min-h-full w-full flex-col bg-white p-4 sm:p-8"
-          >
-            <div className="mb-5 flex items-start justify-between gap-4">
-              <div className="flex min-w-0 items-start gap-3">
-                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
-                  <FileCheck2 className="h-5 w-5" />
-                </span>
-                <div>
-                  <h2 id="owner-registration-title" className="text-lg font-semibold text-slate-900">
-                    Registration
-                  </h2>
-                  <p className="mt-0.5 text-sm text-slate-600">
-                    Upload a registration form or review details for the selected plot.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                aria-label="Close registration"
-                onClick={() => setRegistrationToolsOpen(false)}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <div className="grid flex-1 grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="min-h-[320px] rounded-xl border border-blue-200 bg-blue-50/50 p-3 sm:p-5">
-                <div className="mb-3 flex items-start gap-2">
-                  <ScanLine className="mt-0.5 h-4 w-4 shrink-0 text-blue-700" />
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold text-slate-900">Upload &amp; Scan</p>
-                    <p className="mt-0.5 text-[11px] text-slate-600">
-                      Scan a grape registration / GrapeNet form in your browser. Soil lab PDFs
-                      should be uploaded under Water &amp; soil after selecting a farmer.
-                    </p>
-                  </div>
-                </div>
-                <RegistrationOcrPanel compact alwaysOpen />
-              </div>
-
-              <div className="min-h-[320px] rounded-xl border border-emerald-200 bg-emerald-50/50 p-3 sm:p-5">
-                <div className="mb-3 flex items-start gap-2">
-                  <FileCheck2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold text-slate-900">Review Registration</p>
-                    <p className="mt-0.5 text-[11px] text-slate-600">
-                      Open certification / registration for the selected plot.
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRegistrationToolsOpen(false);
-                    setCertificationTimelineOpen(true);
-                  }}
-                  className="inline-flex min-h-10 w-full items-center justify-center gap-1.5 rounded-lg border border-emerald-700 bg-white px-3 py-2.5 text-sm font-semibold text-emerald-800 transition hover:bg-emerald-50 sm:w-auto"
-                >
-                  <FileCheck2 className="h-4 w-4" />
-                  Open Review Registration
-                </button>
-              </div>
-            </div>
-            <div className="mt-6 flex justify-end border-t border-slate-200 pt-4">
-              <button
-                type="button"
-                onClick={() => setRegistrationToolsOpen(false)}
-                className="inline-flex min-h-10 min-w-28 items-center justify-center rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 shadow-sm transition hover:border-slate-400 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2"
-              >
-                Cancel
-              </button>
-            </div>
-          </section>
-        </div>
-      )}
-
       {error && (
         <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
           {error}
@@ -808,7 +808,7 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
         onDistrict={changeDistrict}
         onTaluka={changeTaluka}
         onFarmer={setFarmer}
-        onPlot={setSelectedKey}
+        onPlot={(key) => setSelectedKey(key || null)}
         extraFilters={extraFilters}
         onToggleExtra={toggleExtraFilters}
         varieties={varietyOptions}
@@ -842,88 +842,336 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
         ) : unitPlots.length === 0 ? (
           <EmptyState message="No plots linked under this manager yet. Soft-refresh after FO hydrate, or confirm grapes plots have field_officer_id / manager_id in the backend." />
         ) : summary.plots === 0 ? (
-          <EmptyState message="No plots in this selection. Pick a district and taluka that list counts above 0." />
+          <EmptyState message="No plots in this selection. Adjust district, taluka, or farmer filters." />
         ) : (
           <div className="space-y-4">
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
-              <div className={`${OD_TILE} flex min-h-[190px] flex-col p-4`}>
-                <p className="text-xs font-semibold uppercase text-slate-500">Field Area</p>
-                <p className="mt-3 text-3xl font-bold text-slate-900">
-                  {overviewLoading ? <Loader2 className="h-6 w-6 animate-spin text-slate-400" /> : <>{fmt(summary.areaAcres, 1)} <span className="text-sm font-semibold text-emerald-700">acres</span></>}
+            <div className="grid grid-cols-1 gap-3 sm:gap-4 md:grid-cols-2 xl:grid-cols-4">
+              <DashMetricCard
+                label="Field Area"
+                industry={portfolio.industryName}
+                icon={<Layers className="h-4 w-4" />}
+                footer={
+                  overviewLoading ? (
+                    <Loader2 className="h-4 w-4 animate-spin text-slate-400" />
+                  ) : (
+                    <span className="inline-flex items-center gap-2 text-xs font-medium text-slate-600">
+                      <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-emerald-800">
+                        {fmtInt(summary.plots)} plots
+                      </span>
+                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-slate-700">
+                        {fmtInt(summary.farmers)} farmers
+                      </span>
+                    </span>
+                  )
+                }
+              >
+                <p className="text-4xl font-bold tracking-tight text-slate-900 sm:text-[2.75rem]">
+                  {overviewLoading ? (
+                    <Loader2 className="h-7 w-7 animate-spin text-slate-400" />
+                  ) : (
+                    <>
+                      {fmt(summary.areaAcres, 1)}
+                      <span className="ml-1.5 text-base font-semibold text-emerald-700">
+                        acres
+                      </span>
+                    </>
+                  )}
                 </p>
-                <p className="mt-auto pt-4 text-sm text-slate-600">
-                  {overviewLoading ? <Loader2 className="h-4 w-4 animate-spin text-slate-400" /> : <>{fmtInt(summary.plots)} plots · {fmtInt(summary.farmers)} farmers</>}
-                </p>
-              </div>
+              </DashMetricCard>
 
-              <div className={`${OD_TILE} min-h-[190px] p-4`}>
-                <p className="text-xs font-semibold uppercase text-slate-500">Crop Stage</p>
-                <div className="mt-3 space-y-2">
-                  {overviewLoading ? <Loader2 className="h-5 w-5 animate-spin text-slate-400" /> : cropChart.data.length ? cropChart.data.slice(0, 4).map((stage) => (
-                    <div key={stage.name} className="flex items-center justify-between gap-3 text-sm">
-                      <span className="truncate text-slate-700">{stage.name}</span>
-                      <span className="font-semibold tabular-nums text-slate-900">{fmtInt(stage.value)}</span>
-                    </div>
-                  )) : <p className="text-sm text-slate-500">No crop stage data</p>}
+              <DashMetricCard
+                label="Crop Stage"
+                industry={portfolio.industryName}
+                icon={<Sprout className="h-4 w-4" />}
+              >
+                <div className="space-y-2.5 overflow-y-auto pr-0.5">
+                  {summaryMetricsLoading && cropChart.data.length === 0 ? (
+                    <Loader2 className="h-5 w-5 animate-spin text-slate-400" />
+                  ) : cropChart.data.length ? (
+                    (() => {
+                      const total = cropChart.data.reduce((s, d) => s + d.value, 0) || 1;
+                      return cropChart.data.map((stage, idx) => {
+                        const color =
+                          stage.fill || STAGE_COLORS[idx % STAGE_COLORS.length];
+                        const pct = Math.round((stage.value / total) * 100);
+                        return (
+                          <div key={stage.name} className="space-y-1">
+                            <div className="flex items-center justify-between gap-2 text-sm">
+                              <span className="truncate font-medium text-slate-700">
+                                {stage.name}
+                              </span>
+                              <span className="shrink-0 font-bold tabular-nums text-slate-900">
+                                {fmtInt(stage.value)}
+                              </span>
+                            </div>
+                            <div className="h-1.5 overflow-hidden rounded-full bg-white/70 ring-1 ring-emerald-900/[0.04]">
+                              <div
+                                className="h-full rounded-full transition-all duration-500"
+                                style={{
+                                  width: `${Math.max(pct, 4)}%`,
+                                  background: color,
+                                }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      });
+                    })()
+                  ) : (
+                    <p className="text-sm text-slate-500">No crop stage data</p>
+                  )}
                 </div>
-              </div>
+              </DashMetricCard>
 
-              <div className={`${OD_TILE} min-h-[190px] bg-[#f7fbe9] p-4`}>
-                <p className="text-xs font-semibold uppercase text-slate-500">Ripening / Harvest</p>
-                <div className="mt-4 space-y-3">
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-sm text-slate-600">Ready to harvest</span>
-                    <span className="font-bold tabular-nums text-emerald-700">{overviewLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : fmtInt(summary.readyToHarvest)}</span>
+              <DashMetricCard
+                label="Ripening / Harvest"
+                industry={portfolio.industryName}
+                variant="accent"
+                icon={<Wheat className="h-4 w-4" />}
+              >
+                <div className="mt-1 grid grid-cols-1 gap-2.5">
+                  <div className="rounded-2xl border border-white/70 bg-white/70 px-3.5 py-3 shadow-sm backdrop-blur-sm">
+                    <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
+                      Ready to harvest
+                    </p>
+                    <p className="mt-1 text-2xl font-bold tabular-nums text-emerald-700">
+                      {overviewLoading ? (
+                        <Loader2 className="h-5 w-5 animate-spin" />
+                      ) : (
+                        fmtInt(summary.readyToHarvest)
+                      )}
+                    </p>
                   </div>
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-sm text-slate-600">Harvested</span>
-                    <span className="font-bold tabular-nums text-slate-900">{overviewLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : fmtInt(summary.harvested)}</span>
+                  <div className="rounded-2xl border border-white/70 bg-white/55 px-3.5 py-3 shadow-sm backdrop-blur-sm">
+                    <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
+                      Harvested
+                    </p>
+                    <p className="mt-1 text-2xl font-bold tabular-nums text-slate-800">
+                      {overviewLoading ? (
+                        <Loader2 className="h-5 w-5 animate-spin" />
+                      ) : (
+                        fmtInt(summary.harvested)
+                      )}
+                    </p>
                   </div>
                 </div>
-              </div>
+              </DashMetricCard>
 
-              <div className={`${OD_TILE} min-h-[190px] p-4`}>
-                <p className="text-xs font-semibold uppercase text-slate-500">Sugar Content</p>
-                <p className="mt-3 text-3xl font-bold text-slate-900">
-                  {overviewLoading ? <Loader2 className="h-6 w-6 animate-spin text-slate-400" /> : <>{scopeMetricStats.brix.average == null ? "—" : fmt(scopeMetricStats.brix.average, 1)}<span className="ml-1 text-sm font-semibold text-emerald-700">°Brix avg</span></>}
+              <DashMetricCard
+                label="Sugar Content"
+                industry={portfolio.industryName}
+                icon={<Grape className="h-4 w-4" />}
+                footer={
+                  summaryMetricsLoading ? (
+                    <Loader2 className="h-4 w-4 animate-spin text-slate-400" />
+                  ) : (
+                    (() => {
+                      const min = scopeMetricStats.brix.min;
+                      const max = scopeMetricStats.brix.max;
+                      const avg =
+                        grapesSummaryAvg.data?.brix ??
+                        scopeMetricStats.brix.average;
+                      const span =
+                        min != null && max != null && max > min ? max - min : null;
+                      const marker =
+                        avg != null && min != null && span
+                          ? Math.min(
+                              100,
+                              Math.max(0, ((avg - min) / span) * 100),
+                            )
+                          : 50;
+                      return (
+                        <div className="space-y-2">
+                          <div className="relative h-2 rounded-full bg-gradient-to-r from-amber-200 via-lime-300 to-emerald-400">
+                            <span
+                              className="absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-emerald-700 shadow"
+                              style={{ left: `${marker}%` }}
+                            />
+                          </div>
+                          <div className="flex justify-between text-[11px] font-medium text-slate-500">
+                            <span>Min {min == null ? "—" : fmt(min, 1)}</span>
+                            <span>Max {max == null ? "—" : fmt(max, 1)}</span>
+                          </div>
+                        </div>
+                      );
+                    })()
+                  )
+                }
+              >
+                <p className="text-4xl font-bold tracking-tight text-slate-900 sm:text-[2.75rem]">
+                  {summaryMetricsLoading ? (
+                    <Loader2 className="h-7 w-7 animate-spin text-slate-400" />
+                  ) : (
+                    <>
+                      {(() => {
+                        const avgBrix =
+                          grapesSummaryAvg.data?.brix ??
+                          scopeMetricStats.brix.average;
+                        return avgBrix == null ? "—" : fmt(avgBrix, 1);
+                      })()}
+                      <span className="ml-1.5 text-base font-semibold text-emerald-700">
+                        °Brix avg
+                      </span>
+                    </>
+                  )}
                 </p>
-                <div className="mt-auto flex justify-between pt-5 text-xs text-slate-500">
-                  {overviewLoading ? <Loader2 className="h-4 w-4 animate-spin text-slate-400" /> : <><span>Min {scopeMetricStats.brix.min == null ? "—" : fmt(scopeMetricStats.brix.min, 1)}</span><span>Max {scopeMetricStats.brix.max == null ? "—" : fmt(scopeMetricStats.brix.max, 1)}</span></>}
-                </div>
-              </div>
+              </DashMetricCard>
             </div>
 
             <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
               {overviewLoading ? (
-                <div className={`${OD_TILE} p-4`}>
-                  <div className="mb-2 flex items-center justify-between">
-                    <Sun className="h-7 w-7 text-amber-500" />
-                    <Loader2 className="h-5 w-5 animate-spin text-slate-400" />
-                  </div>
-                  <p className="mt-2 text-xs font-medium text-slate-600">Light Intensity</p>
-                </div>
-              ) : <LightIntensityCard location={weatherLocation} />}
+                <DashStatTile
+                  label="Light Intensity"
+                  value=""
+                  loading
+                  industry={portfolio.industryName}
+                  icon={<Sun className="h-4 w-4" />}
+                />
+              ) : (
+                <LightIntensityCard
+                  location={weatherLocation}
+                  industry={portfolio.industryName}
+                />
+              )}
               <ScopeMetricStat
-                label="Avg Recovery"
-                value={scopeMetricStats.recovery.average == null ? "—" : `${fmt(scopeMetricStats.recovery.average, 1)}%`}
-                loading={overviewLoading}
+                label="Field Score"
+                industry={portfolio.industryName}
+                icon={<Gauge className="h-4 w-4" />}
+                value={
+                  (grapesSummaryAvg.data?.fieldScore ??
+                    scopeMetricStats.fieldScore.average) == null
+                    ? "—"
+                    : `${fmt(
+                        grapesSummaryAvg.data?.fieldScore ??
+                          scopeMetricStats.fieldScore.average,
+                        1,
+                      )}%`
+                }
+                loading={summaryMetricsLoading}
+              />
+              <ScopeMetricStat
+                label="CCI"
+                industry={portfolio.industryName}
+                icon={<Leaf className="h-4 w-4" />}
+                value={
+                  cciAverage == null
+                    ? "—"
+                    : fmt(cciAverage, cciAverage >= 2 ? 2 : 3)
+                }
+                loading={
+                  summaryMetricsLoading ||
+                  (cciAverage == null && scopeHealth.loading)
+                }
               />
               <ScopeMetricStat
                 label="Expected Yield"
-                value={summary.avgYield == null ? "—" : `${fmt(summary.avgYield, 1)} T/acre`}
-                loading={overviewLoading}
+                industry={portfolio.industryName}
+                icon={<BarChart3 className="h-4 w-4" />}
+                value={
+                  (grapesSummaryAvg.data?.yieldTPerAcre ?? summary.avgYield) ==
+                  null
+                    ? "—"
+                    : `${fmt(
+                        grapesSummaryAvg.data?.yieldTPerAcre ??
+                          summary.avgYield,
+                        1,
+                      )} T/acre`
+                }
+                loading={summaryMetricsLoading}
               />
-              <ScopeMetricStat
-                label="Average Soil pH"
-                value={summary.avgSoilPH == null ? "—" : fmt(summary.avgSoilPH, 1)}
-                loading={overviewLoading}
-              />
-              <ScopeMetricStat label="Plots with alerts" value={`${fmtInt(scopeMetricStats.plotsWithAlerts)} / ${fmtInt(summary.plots)}`} loading={overviewLoading} />
               <ScopeMetricStat
                 label="Avg Biomass"
-                value={scopeMetricStats.biomass.average == null ? "—" : `${fmt(scopeMetricStats.biomass.average, 1)} T/acre`}
-                loading={overviewLoading}
+                industry={portfolio.industryName}
+                icon={<Sprout className="h-4 w-4" />}
+                value={
+                  (() => {
+                    const avgBiomass =
+                      grapesSummaryAvg.data?.biomassTPerAcre ??
+                      scopeMetricStats.biomass.average;
+                    return avgBiomass == null
+                      ? "—"
+                      : `${fmt(avgBiomass, 2)} T/acre`;
+                  })()
+                }
+                loading={summaryMetricsLoading}
               />
+
+              <DashMetricCard
+                label="Berry Development"
+                industry={portfolio.industryName}
+                variant="highlight"
+                className="col-span-2"
+                minHeight="min-h-[120px]"
+                icon={<Grape className="h-4 w-4" />}
+                hint={
+                  brixBerryCard.avgDap != null
+                    ? `Avg ${brixBerryCard.avgDap} days after fruit pruning`
+                    : "Days after fruit pruning"
+                }
+              >
+                {overviewLoading || brixBerryCard.loading ? (
+                  <Loader2 className="mx-auto h-5 w-5 animate-spin text-slate-400" />
+                ) : (
+                  <div className="space-y-2.5">
+                    {(
+                      [
+                        {
+                          label: "Berry development",
+                          required: brixBerryCard.berryRequired,
+                          left: brixBerryCard.berryLeft,
+                        },
+                        {
+                          label: "Brix maturity",
+                          required: brixBerryCard.brixRequired,
+                          left: brixBerryCard.brixLeft,
+                        },
+                      ] as const
+                    ).map((row) => {
+                      const done =
+                        row.left == null
+                          ? 0
+                          : Math.max(
+                              0,
+                              Math.min(
+                                100,
+                                ((row.required - row.left) / Math.max(row.required, 1)) *
+                                  100,
+                              ),
+                            );
+                      return (
+                        <div key={row.label} className="space-y-1">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="font-medium text-slate-600">{row.label}</span>
+                            <span className="font-medium tabular-nums text-emerald-700">
+                              {row.left == null
+                                ? "—"
+                                : row.left === 0
+                                  ? "reached"
+                                  : `${row.left} left`}
+                            </span>
+                          </div>
+                          <div className="h-1.5 overflow-hidden rounded-full bg-white/80 ring-1 ring-emerald-900/[0.04]">
+                            <div
+                              className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-lime-400 transition-all duration-500"
+                              style={{ width: `${Math.max(done, 4)}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                    <div className="flex items-center justify-between gap-2 rounded-xl bg-white/60 px-3 py-2 text-xs ring-1 ring-emerald-900/[0.04]">
+                      <span className="font-medium text-slate-700">
+                        Total estimated days
+                      </span>
+                      <span className="text-sm font-bold tabular-nums text-emerald-800">
+                        {brixBerryCard.totalEstimated == null
+                          ? "—"
+                          : `${brixBerryCard.totalEstimated} days`}
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </DashMetricCard>
             </div>
           </div>
         )}
@@ -938,27 +1186,30 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
               filtered.filter((p) => plotCenter(p) != null).length,
             )} of ${fmtInt(filtered.length)} plots located · click a plot to drill in, or a legend item to highlight`}
             action={
-              <button
-                type="button"
-                onClick={() => setStorageDistanceOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
-                style={{ minHeight: 0 }}
-                title="Court / storage pin → road distance to selected plot"
-              >
-                <Warehouse className="h-3.5 w-3.5" />
-                {storagePinSaved ? "Storage → plot distance" : "Set storage & distance"}
-              </button>
+              farmer !== ALL ? (
+                <button
+                  type="button"
+                  onClick={() => setStorageDistanceOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                  style={{ minHeight: 0 }}
+                  title="Court / storage pin → road distance to selected plot"
+                >
+                  <Warehouse className="h-3.5 w-3.5" />
+                  {storagePinSaved
+                    ? "Storage → plot distance"
+                    : "Set storage & distance"}
+                </button>
+              ) : undefined
             }
           />
-          <div className="relative min-h-[420px] flex-1 lg:min-h-[520px]">
+          <div className="relative h-[520px] min-h-[420px] w-full flex-1 lg:h-[560px]">
             {filtered.length === 0 && loading ? (
               <EmptyState loading message="Loading plot boundaries…" />
             ) : (
               <OwnerPortfolioMap
                 plots={filtered}
-                selectedKey={selectionReady ? selectedKey : null}
+                selectedKey={selectedKey}
                 onSelect={(key) => {
-                  if (!selectionReady) return;
                   setSelectedKey(key);
                 }}
                 colorMode={colorMode}
@@ -970,35 +1221,83 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
           </div>
         </Card>
 
-      <OwnerScopePerformance
-        plots={filtered}
-        scopeLabel={scopeLabel}
-        selectedPlot={selectedPlot}
-        loading={loading || agroLoading}
-      />
-
       <OwnerAlertsPanel
         plotLabel={selectedPlot?.plotLabel ?? null}
         scopeLabel={scopeLabel}
         plotAlerts={plotAlerts}
         scopeAlerts={scopeAlerts}
-        loading={insights.indices.loading || insights.moisture.loading || insights.risk.loading}
+        loading={
+          selectedPlot
+            ? insights.indices.loading ||
+              insights.moisture.loading ||
+              insights.risk.loading ||
+              insights.summary.loading
+            : scopeHealth.loading
+        }
         aside={
           <OwnerCanopyPanel
             plotId={selectedPlot?.plotId || null}
             plotLabel={selectedPlot?.plotLabel ?? null}
             indices={insights.indices}
             moisture={insights.moisture}
+            summary={insights.summary}
             band={band}
             stageName={selectedStage.stageName}
             daysAfterFruitPruning={selectedStage.daysAfterFruitPruning}
+            scopeAvg={
+              selectedPlot
+                ? null
+                : {
+                    label: scopeLabel,
+                    loading:
+                      grapesSummaryAvg.loading ||
+                      scopeHealth.loading ||
+                      summaryMetricsLoading,
+                    fieldScore:
+                      grapesSummaryAvg.data?.fieldScore ??
+                      scopeMetricStats.fieldScore.average ??
+                      null,
+                    cci: cciAverage,
+                    brix: grapesSummaryAvg.data?.brix ?? null,
+                    biomass: grapesSummaryAvg.data?.biomassTPerAcre ?? null,
+                    yieldTPerAcre:
+                      grapesSummaryAvg.data?.yieldTPerAcre ?? null,
+                    indices: scopeHealth.averageIndexSeries.series,
+                    indicesLoading: scopeHealth.loading,
+                    indicesPlotCount:
+                      scopeHealth.averageIndexSeries.plotsWithIndices,
+                    moistureCurrent:
+                      scopeHealth.averageMoisture.currentMoisture,
+                    moistureLoading: scopeHealth.loading,
+                    moisturePlotCount:
+                      scopeHealth.averageMoisture.plotsWithMoisture,
+                    stageRows:
+                      grapesSummaryAvg.data?.growthStageSummary?.rows ??
+                      cropChart.data.map((d) => ({
+                        stage: d.name,
+                        count: d.value,
+                      })),
+                    alertCounts: {
+                      critical: plotAlerts.filter((a) => a.level === "critical")
+                        .length,
+                      warning: plotAlerts.filter((a) => a.level === "warning")
+                        .length,
+                      info: plotAlerts.filter((a) => a.level === "info").length,
+                      good: plotAlerts.filter((a) => a.level === "good").length,
+                      total: plotAlerts.length,
+                    },
+                  }
+            }
           />
         }
-        asideWide={
-          selectedPlot && waterInsight ? (
-            <WaterInsightMessage insight={waterInsight} />
-          ) : null
-        }
+      />
+
+      {/* Averages + canopy vigour — placed after Alerts so they stay visible in the scroll order */}
+      <OwnerScopePerformance
+        plots={filtered}
+        scopeLabel={scopeLabel}
+        selectedPlot={selectedPlot}
+        loading={loading || agroLoading}
       />
 
       {/* 3. Crop health */}
@@ -1007,15 +1306,27 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
           step={1}
           icon={<Sprout className="h-5 w-5" />}
           title="Crop health"
-          subtitle="Crop status across the selection, and the vegetation index trend of the selected plot."
+          subtitle={
+            selectedPlot
+              ? "Crop status across the selection, and vegetation indices for the selected plot."
+              : "Crop stage from summary AVG, and mean vegetation indices across plots in this selection."
+          }
         />
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-5">
           <div className="lg:col-span-2">
             <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
-              {cropChart.source === "status" ? "Crop status" : "Crop stage"} · {scopeLabel}
+              {cropChart.source === "status"
+                ? "Crop status"
+                : cropChart.source === "summary"
+                  ? "Crop stage · summary AVG"
+                  : "Crop stage"}{" "}
+              · {scopeLabel}
             </p>
             {cropChart.data.length === 0 ? (
-              <EmptyState loading={loading} message="No crop status reported yet." />
+              <EmptyState
+                loading={loading || grapesSummaryAvg.loading}
+                message="No crop stage reported yet."
+              />
             ) : (
               <div className="flex flex-col items-center gap-3 sm:flex-row">
                 <div className="relative h-[200px] w-full sm:w-1/2">
@@ -1045,6 +1356,11 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
                   </div>
                 </div>
                 <ul className="w-full space-y-1.5 text-sm sm:w-1/2">
+                  {cropChart.source === "summary" && (
+                    <li className="text-[11px] leading-snug text-slate-400">
+                      From GET /grapes/summary growth_stage_summary.
+                    </li>
+                  )}
                   {cropChart.source === "stage" && (
                     <li className="text-[11px] leading-snug text-slate-400">
                       Crop status is not reported by the backend yet, so plots are grouped by current crop stage.
@@ -1064,68 +1380,99 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
             )}
           </div>
           <div className="lg:col-span-3">
-            <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
-              Vegetation indices · {selectedPlot?.plotLabel ?? "no plot selected"}
-            </p>
-            {insights.indices.loading ? (
-              <EmptyState loading message="Loading NDVI / NDMI / NDWI / NDRE history…" />
-            ) : indexSeries.length === 0 ? (
-              <EmptyState message={insights.indices.error ?? "Select a plot to see its vegetation trend."} />
-            ) : (
-              <>
-                <div className="h-[240px]">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={indexSeries} margin={{ top: 4, right: 8, left: -6, bottom: 0 }}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                      <XAxis dataKey="date" tick={{ fontSize: 10 }} minTickGap={24} />
-                      <YAxis tick={{ fontSize: 11 }} domain={[-0.2, 1]} />
-                      <Tooltip formatter={(v: number) => (typeof v === "number" ? v.toFixed(3) : v)} />
-                      <Legend
-                        wrapperStyle={{ fontSize: 12 }}
-                        content={({ payload = [] }) => (
-                          <div className="flex flex-wrap justify-center gap-x-4 gap-y-2 pt-3 text-xs">
-                            {payload.map((item) => {
-                              const key = String(item.dataKey ?? "");
-                              if (!(key in visibleIndexLines)) return null;
-                              const visible =
-                                visibleIndexLines[key as keyof typeof visibleIndexLines];
-                              return (
-                                <button
-                                  key={key}
-                                  type="button"
-                                  aria-pressed={visible}
-                                  onClick={() =>
-                                    setVisibleIndexLines((current) => ({
-                                      ...current,
-                                      [key]: !current[key as keyof typeof current],
-                                    }))
-                                  }
-                                  className={`inline-flex items-center gap-1.5 rounded px-1 py-0.5 transition-opacity hover:opacity-70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
-                                     visible ? "" : "opacity-40 line-through"
-                                  }`}
-                                  style={{ color: String(item.color ?? "#475569") }}
-                                >
-                                  <span
-                                    className="h-0.5 w-3"
-                                    style={{ backgroundColor: String(item.color ?? "#475569") }}
-                                    aria-hidden="true"
-                                  />
-                                  {item.value}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
-                      />
-                      <Line dataKey="growth" name="NDVI (growth)" stroke="#16a34a" strokeWidth={2} dot={false} connectNulls hide={!visibleIndexLines.growth} />
-                      <Line dataKey="stress" name="NDMI (soil moisture)" stroke="#0284c7" strokeWidth={2} dot={false} connectNulls hide={!visibleIndexLines.stress} />
-                      <Line dataKey="water" name="NDWI (water)" stroke="#0891b2" strokeWidth={2} dot={false} connectNulls hide={!visibleIndexLines.water} />
-                      <Line dataKey="moisture" name="NDRE (leaf quality)" stroke="#a855f7" strokeWidth={1.5} dot={false} connectNulls hide={!visibleIndexLines.moisture} />
-                    </LineChart>
-                  </ResponsiveContainer>
-                </div>
-              </>
-            )}
+            <div className="rounded-xl border border-slate-200/90 bg-white p-3 shadow-[0_1px_3px_rgba(15,23,42,0.04)] ring-1 ring-slate-900/[0.03] sm:p-4">
+              <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                Vegetation indices ·{" "}
+                {selectedPlot
+                  ? selectedPlot.plotLabel
+                  : scopeHealth.averageIndexSeries.plotsWithIndices > 0
+                    ? `AVG · ${scopeHealth.averageIndexSeries.plotsWithIndices} plots`
+                    : scopeLabel}
+              </p>
+              {(selectedPlot ? insights.indices.loading : scopeHealth.loading) &&
+              indexSeries.length === 0 ? (
+                <EmptyState
+                  loading
+                  message={
+                    selectedPlot
+                      ? "Loading NDVI / NDMI / NDWI / NDRE history…"
+                      : "Averaging vegetation indices across plots…"
+                  }
+                />
+              ) : indexSeries.length === 0 ? (
+                <EmptyState
+                  message={
+                    selectedPlot
+                      ? insights.indices.error ??
+                        "Vegetation indices unavailable for this plot."
+                      : "Vegetation indices are still loading for plots in this selection."
+                  }
+                />
+              ) : (
+                <>
+                  {!selectedPlot && (
+                    <p className="mb-2 text-[11px] leading-snug text-slate-400">
+                      Mean NDVI / NDMI / NDWI / NDRE across plots in this selection
+                      {scopeHealth.loading
+                        ? ` · still loading ${scopeHealth.pending} plot(s)…`
+                        : ""}
+                      .
+                    </p>
+                  )}
+                  <div className="h-[240px] rounded-lg border border-slate-100 bg-slate-50/40 px-1 pt-1">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <LineChart data={indexSeries} margin={{ top: 4, right: 8, left: -6, bottom: 0 }}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                        <XAxis dataKey="date" tick={{ fontSize: 10 }} minTickGap={24} />
+                        <YAxis tick={{ fontSize: 11 }} domain={[-0.2, 1]} />
+                        <Tooltip formatter={(v: number) => (typeof v === "number" ? v.toFixed(3) : v)} />
+                        <Legend
+                          wrapperStyle={{ fontSize: 12 }}
+                          content={({ payload = [] }) => (
+                            <div className="flex flex-wrap justify-center gap-x-4 gap-y-2 pt-3 text-xs">
+                              {payload.map((item) => {
+                                const key = String(item.dataKey ?? "");
+                                if (!(key in visibleIndexLines)) return null;
+                                const visible =
+                                  visibleIndexLines[key as keyof typeof visibleIndexLines];
+                                return (
+                                  <button
+                                    key={key}
+                                    type="button"
+                                    aria-pressed={visible}
+                                    onClick={() =>
+                                      setVisibleIndexLines((current) => ({
+                                        ...current,
+                                        [key]: !current[key as keyof typeof current],
+                                      }))
+                                    }
+                                    className={`inline-flex items-center gap-1.5 rounded px-1 py-0.5 transition-opacity hover:opacity-70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                                       visible ? "" : "opacity-40 line-through"
+                                    }`}
+                                    style={{ color: String(item.color ?? "#475569") }}
+                                  >
+                                    <span
+                                      className="h-0.5 w-3"
+                                      style={{ backgroundColor: String(item.color ?? "#475569") }}
+                                      aria-hidden="true"
+                                    />
+                                    {item.value}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        />
+                        <Line dataKey="growth" name="NDVI (growth)" stroke="#16a34a" strokeWidth={2} dot={false} connectNulls hide={!visibleIndexLines.growth} />
+                        <Line dataKey="stress" name="NDMI (soil moisture)" stroke="#0284c7" strokeWidth={2} dot={false} connectNulls hide={!visibleIndexLines.stress} />
+                        <Line dataKey="water" name="NDWI (water)" stroke="#0891b2" strokeWidth={2} dot={false} connectNulls hide={!visibleIndexLines.water} />
+                        <Line dataKey="moisture" name="NDRE (leaf quality)" stroke="#0d9488" strokeWidth={1.5} dot={false} connectNulls hide={!visibleIndexLines.moisture} />
+                      </LineChart>
+                    </ResponsiveContainer>
+                  </div>
+                </>
+              )}
+            </div>
           </div>
         </div>
       </Card>
@@ -1222,7 +1569,11 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
           step={3}
           icon={<Droplets className="h-5 w-5" />}
           title="Water & soil"
-          subtitle="Soil chemistry across the selection, and live soil moisture of the selected plot."
+          subtitle={
+            selectedPlot
+              ? "Soil chemistry across the selection and live moisture for the selected plot."
+              : "Soil chemistry across the selection and mean soil moisture across all farmers’ plots."
+          }
         />
         <div className="grid grid-cols-1 gap-6 xl:grid-cols-3 xl:gap-10">
           <div>
@@ -1289,30 +1640,79 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
           </div>
           <div className="border-t border-slate-100 pt-6 xl:border-l xl:border-t-0 xl:pl-6 xl:pt-0">
             <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
-              Soil moisture · {selectedPlot?.plotLabel ?? "no plot selected"}
+              Soil moisture ·{" "}
+              {selectedPlot
+                ? selectedPlot.plotLabel
+                : scopeHealth.averageMoisture.plotsWithMoisture > 0
+                  ? `AVG · ${scopeHealth.averageMoisture.plotsWithMoisture} plots`
+                  : scopeLabel}
             </p>
-            {insights.moisture.loading ? (
-              <EmptyState loading message="Loading soil moisture…" />
+            {(selectedPlot ? insights.moisture.loading : scopeHealth.loading) &&
+            !moisture ? (
+              <EmptyState
+                loading
+                message={
+                  selectedPlot
+                    ? "Loading soil moisture…"
+                    : "Averaging soil moisture across farmers’ plots…"
+                }
+              />
             ) : !moisture ? (
-              <EmptyState message={insights.moisture.error ?? "Select a plot to see soil moisture."} />
+              <EmptyState
+                message={
+                  selectedPlot
+                    ? insights.moisture.error ??
+                      "Soil moisture unavailable for this plot."
+                    : "Soil moisture is still loading for plots in this selection."
+                }
+              />
             ) : (
               <>
+                {!selectedPlot && (
+                  <p className="mb-2 text-[11px] leading-snug text-slate-400">
+                    Mean soil moisture across all farmers in this selection
+                    {scopeHealth.loading
+                      ? ` · still loading ${scopeHealth.pending} plot(s)…`
+                      : ""}
+                    .
+                  </p>
+                )}
                 <div className="flex items-end justify-between gap-2">
-                  <p className="text-3xl font-bold tabular-nums text-sky-700">{fmt(moisture.currentMoisture, 1, "%")}</p>
+                  <p className="text-3xl font-bold tabular-nums text-sky-700">
+                    {fmt(moisture.currentMoisture, 1, "%")}
+                  </p>
                   <p className="text-xs text-slate-500">
                     Optimal {band.minOptimal}–{band.maxOptimal}%
                   </p>
                 </div>
-                {moistureState && <p className={`text-xs font-medium ${moistureState.tone}`}>{moistureState.label}</p>}
+                {moistureState && (
+                  <p className={`text-xs font-medium ${moistureState.tone}`}>
+                    {moistureState.label}
+                  </p>
+                )}
                 <div className="mt-2 h-[150px]">
                   <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={moistureSeries} margin={{ top: 4, right: 8, left: -22, bottom: 0 }}>
-                      <ReferenceArea y1={band.minOptimal} y2={band.maxOptimal} fill="#bbf7d0" fillOpacity={0.5} />
+                    <LineChart
+                      data={moistureSeries}
+                      margin={{ top: 4, right: 8, left: -22, bottom: 0 }}
+                    >
+                      <ReferenceArea
+                        y1={band.minOptimal}
+                        y2={band.maxOptimal}
+                        fill="#bbf7d0"
+                        fillOpacity={0.5}
+                      />
                       <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
                       <XAxis dataKey="day" tick={{ fontSize: 10 }} minTickGap={16} />
                       <YAxis tick={{ fontSize: 10 }} domain={[0, 100]} />
                       <Tooltip />
-                      <Line dataKey="moisture" name="Soil moisture (%)" stroke="#0284c7" strokeWidth={2} dot={{ r: 2 }} />
+                      <Line
+                        dataKey="moisture"
+                        name="Soil moisture (%)"
+                        stroke="#0284c7"
+                        strokeWidth={2}
+                        dot={{ r: 2 }}
+                      />
                     </LineChart>
                   </ResponsiveContainer>
                 </div>
@@ -1359,7 +1759,7 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
           setStoragePinSaved(!!loadOwnerStorageLocation().storage);
         }}
         plots={filtered}
-        selectedPlotKey={selectionReady ? selectedKey : null}
+        selectedPlotKey={selectedKey}
         onSelectPlot={(key) => {
           setSelectedKey(key);
         }}

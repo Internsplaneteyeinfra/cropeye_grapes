@@ -1,4 +1,10 @@
-import React, { createContext, useCallback, useContext, useState } from "react";
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useRef,
+  useState,
+} from "react";
 import { clearAllCache, getCache, setCache } from "../components/utils/cache";
 
 interface GlobalCache {
@@ -103,18 +109,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const [globalCache, setGlobalCache] = useState<GlobalCache>({});
   const [selectedAnalysisDate, setSelectedAnalysisDate] = useState<string | null>(null);
 
-  const getCached = useCallback(
-    (key: string, maxAgeMs?: number) => {
-      if (Object.prototype.hasOwnProperty.call(globalCache, key)) {
-        return globalCache[key];
-      }
-      return getCache(key, maxAgeMs);
-    },
-    [globalCache],
-  );
+  // Keep a ref so getCached stays identity-stable. Depending on `globalCache`
+  // recreated getCached after every setCached, which re-fired weather/ET
+  // effects → setAppState → continuous farmer Map flicker.
+  const globalCacheRef = useRef(globalCache);
+  globalCacheRef.current = globalCache;
+
+  const getCached = useCallback((key: string, maxAgeMs?: number) => {
+    const cache = globalCacheRef.current;
+    if (Object.prototype.hasOwnProperty.call(cache, key)) {
+      return cache[key];
+    }
+    return getCache(key, maxAgeMs);
+  }, []);
 
   const setCached = useCallback((key: string, data: any) => {
-    setGlobalCache((prev) => ({ ...prev, [key]: data }));
+    setGlobalCache((prev) => {
+      if (prev[key] === data) return prev;
+      return { ...prev, [key]: data };
+    });
     setCache(key, data);
   }, []);
 
@@ -127,36 +140,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     }
   }, []);
 
-  const getApiData = useCallback(
-    (endpoint: string, plotName: string) => {
-      const endpointMap: { [key: string]: keyof ApiDataStore } = {
-        growth: "growthData",
-        waterUptake: "waterUptakeData",
-        soilMoisture: "soilMoistureData",
-        pest: "pestData",
-        brix: "brixData",
-        canopyVigour: "canopyVigourData",
-        brixQuality: "brixQualityData",
-        farmerDashboard: "farmerDashboardData",
-        indices: "indicesData",
-        stress: "stressData",
-        irrigation: "irrigationData",
-        agroStats: "agroStatsData",
-        npk: "npkData",
-        soilAnalysis: "soilAnalysisData",
-        et: "etData",
-        soilMoistureTrend: "soilMoistureTrendData",
-        brixTimeSeries: "brixTimeSeriesData",
-        fieldScore: "fieldScoreData",
-      };
+  const apiDataRef = useRef(appState.apiData);
+  apiDataRef.current = appState.apiData;
 
-      const dataKey = endpointMap[endpoint];
-      if (!dataKey) return null;
+  const getApiData = useCallback((endpoint: string, plotName: string) => {
+    const endpointMap: { [key: string]: keyof ApiDataStore } = {
+      growth: "growthData",
+      waterUptake: "waterUptakeData",
+      soilMoisture: "soilMoistureData",
+      pest: "pestData",
+      brix: "brixData",
+      canopyVigour: "canopyVigourData",
+      brixQuality: "brixQualityData",
+      farmerDashboard: "farmerDashboardData",
+      indices: "indicesData",
+      stress: "stressData",
+      irrigation: "irrigationData",
+      agroStats: "agroStatsData",
+      npk: "npkData",
+      soilAnalysis: "soilAnalysisData",
+      et: "etData",
+      soilMoistureTrend: "soilMoistureTrendData",
+      brixTimeSeries: "brixTimeSeriesData",
+      fieldScore: "fieldScoreData",
+    };
 
-      return appState.apiData[dataKey]?.[plotName] || null;
-    },
-    [appState.apiData],
-  );
+    const dataKey = endpointMap[endpoint];
+    if (!dataKey) return null;
+
+    return apiDataRef.current[dataKey]?.[plotName] || null;
+  }, []);
 
   const setApiData = useCallback((endpoint: string, plotName: string, data: any) => {
     const endpointMap: { [key: string]: keyof ApiDataStore } = {
@@ -183,64 +196,82 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     const dataKey = endpointMap[endpoint];
     if (!dataKey) return;
 
-    setAppState((prev) => ({
-      ...prev,
-      apiData: {
-        ...prev.apiData,
-        [dataKey]: {
-          ...prev.apiData[dataKey],
-          [plotName]: data,
+    setAppState((prev) => {
+      if (prev.apiData[dataKey]?.[plotName] === data) return prev;
+      return {
+        ...prev,
+        apiData: {
+          ...prev.apiData,
+          [dataKey]: {
+            ...prev.apiData[dataKey],
+            [plotName]: data,
+          },
         },
-      },
-    }));
+      };
+    });
   }, []);
 
-  const isDataLoading = useCallback(
-    (endpoint: string) => appState.apiData.isLoading?.[endpoint] || false,
-    [appState.apiData.isLoading],
-  );
+  const isDataLoading = useCallback((endpoint: string) => {
+    return apiDataRef.current.isLoading?.[endpoint] || false;
+  }, []);
 
   const setDataLoading = useCallback((endpoint: string, loading: boolean) => {
-    setAppState((prev) => ({
-      ...prev,
-      apiData: {
-        ...prev.apiData,
-        isLoading: {
-          ...prev.apiData.isLoading,
-          [endpoint]: loading,
+    setAppState((prev) => {
+      if (!!prev.apiData.isLoading?.[endpoint] === !!loading) return prev;
+      return {
+        ...prev,
+        apiData: {
+          ...prev.apiData,
+          isLoading: {
+            ...prev.apiData.isLoading,
+            [endpoint]: loading,
+          },
         },
-      },
-    }));
+      };
+    });
   }, []);
 
+  const isPreloadingFlagRef = useRef(false);
+  const isPreloadCompleteFlagRef = useRef(false);
+  isPreloadingFlagRef.current = !!appState.apiData.isPreloading;
+  isPreloadCompleteFlagRef.current = !!appState.apiData.preloadComplete;
+
+  // Stable identities — App.tsx listed these in effect deps; recreating them
+  // after every preload flag flip re-triggered farmer data preload.
   const isPreloading = useCallback(
-    () => appState.apiData.isPreloading || false,
-    [appState.apiData.isPreloading],
+    () => isPreloadingFlagRef.current,
+    [],
   );
 
   const setPreloading = useCallback((loading: boolean) => {
-    setAppState((prev) => ({
-      ...prev,
-      apiData: {
-        ...prev.apiData,
-        isPreloading: loading,
-      },
-    }));
+    setAppState((prev) => {
+      if (!!prev.apiData.isPreloading === !!loading) return prev;
+      return {
+        ...prev,
+        apiData: {
+          ...prev.apiData,
+          isPreloading: loading,
+        },
+      };
+    });
   }, []);
 
   const isPreloadComplete = useCallback(
-    () => appState.apiData.preloadComplete || false,
-    [appState.apiData.preloadComplete],
+    () => isPreloadCompleteFlagRef.current,
+    [],
   );
 
   const setPreloadComplete = useCallback((complete: boolean) => {
-    setAppState((prev) => ({
-      ...prev,
-      apiData: {
-        ...prev.apiData,
-        preloadComplete: complete,
-      },
-    }));
+    setAppState((prev) => {
+      if (!!prev.apiData.preloadComplete === !!complete) return prev;
+      return {
+        ...prev,
+        apiData: {
+          ...prev.apiData,
+          preloadComplete: complete,
+        },
+      };
+    });
   }, []);
 
   const hasApiData = useCallback(

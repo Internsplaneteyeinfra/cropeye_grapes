@@ -132,10 +132,9 @@ const SoilAnalysis: React.FC<SoilAnalysisProps> = ({
     if (profileLoading) return;
 
     if (!currentPlotName || currentPlotName.trim() === "") {
-      setAppState((prev: any) => ({
-        ...prev,
-        soilData: null,
-      }));
+      setAppState((prev: any) =>
+        prev.soilData == null ? prev : { ...prev, soilData: null },
+      );
       setLoading(false);
       return;
     }
@@ -423,10 +422,23 @@ const SoilAnalysis: React.FC<SoilAnalysisProps> = ({
         }
 
         if (soilDataToSet) {
-          setAppState((prev: any) => ({
-            ...prev,
-            soilData: soilDataToSet,
-          }));
+          setAppState((prev: any) => {
+            const prevSoil = prev.soilData;
+            if (
+              prevSoil &&
+              prevSoil.plot_name === soilDataToSet.plot_name &&
+              prevSoil.phh2o === soilDataToSet.phh2o &&
+              prevSoil.nitrogen === soilDataToSet.nitrogen &&
+              prevSoil.phosphorus === soilDataToSet.phosphorus &&
+              prevSoil.potassium === soilDataToSet.potassium
+            ) {
+              return prev;
+            }
+            return {
+              ...prev,
+              soilData: soilDataToSet,
+            };
+          });
           setCached(cacheKey, soilDataToSet);
         } else {
           throw new Error(
@@ -485,10 +497,15 @@ const SoilAnalysis: React.FC<SoilAnalysisProps> = ({
           phh2o_0_5cm_mean: undefined,
         };
 
-        setAppState((prev: any) => ({
-          ...prev,
-          soilData: fallbackData,
-        }));
+        setAppState((prev: any) => {
+          if (prev.soilData?.plot_name === fallbackData.plot_name && prev.soilData?.phh2o == null) {
+            return prev;
+          }
+          return {
+            ...prev,
+            soilData: fallbackData,
+          };
+        });
 
         if (err.message.includes("Failed to fetch") && retryCount < 2) {
           setTimeout(() => {

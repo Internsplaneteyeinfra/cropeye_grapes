@@ -715,12 +715,24 @@ const fetchFieldScoreData = async (
 
     if (!fieldData) return;
 
+    const overallHealth =
+      fieldData?.field_score ??
+      fieldData?.overall_health ??
+      fieldData?.health_score ??
+      fieldData?.statistics?.field_score ??
+      fieldData?.statistics?.mean ??
+      0;
     const analysisData = {
       plotName: fieldData.plot_name ?? plotName,
-      overallHealth: fieldData?.overall_health ?? fieldData?.health_score ?? 0,
+      overallHealth,
       healthStatus: fieldData?.health_status ?? fieldData?.status ?? 'Unknown',
       statistics: {
-        mean: fieldData?.statistics?.mean ?? fieldData?.mean ?? 0,
+        mean:
+          fieldData?.statistics?.mean ??
+          fieldData?.statistics?.field_score ??
+          fieldData?.mean ??
+          overallHealth ??
+          0,
       },
     };
 

@@ -42,14 +42,12 @@ import {
   type GrapeRegistrationOcrDraft,
 } from "../utils/grapeRegistrationOcr";
 import {
-  mergeSoilDetailsFromOcr,
   saveFarmerSoilOcrRecord,
 } from "../utils/soilAnalysisOcr";
 import {
   createSoilReportPayload,
   registeredFarmId,
 } from "../utils/soilReportPayload";
-import SoilAnalysisOcrPanel from "./SoilAnalysisOcrPanel";
 // Fix default marker icons for Leaflet
 delete (L.Icon.Default.prototype as any)._getIconUrl;
 L.Icon.Default.mergeOptions({
@@ -512,7 +510,6 @@ function AddFarm() {
   const [ocrPrefillMessage, setOcrPrefillMessage] = useState<string | null>(
     null,
   );
-  const [soilOcrSourceName, setSoilOcrSourceName] = useState<string | null>(null);
   useEffect(() => {
     let rawDraft: string | null;
     try {
@@ -1954,7 +1951,7 @@ function AddFarm() {
             fe: soil!.fe || "",
             soil_organic_carbon: soil!.soil_organic_carbon || "",
           },
-          sourceName: soilOcrSourceName || "Soil analysis report",
+          sourceName: "Soil report",
           scannedAt: new Date().toISOString(),
         });
       }
@@ -2056,7 +2053,6 @@ The farmer can now login with Email credentials to access the dashboard and moni
       setPendingOcrPlotDraft(null);
       setOcrSupplementalDetails(null);
       setOcrPrefillMessage(null);
-      setSoilOcrSourceName(null);
       if (featureGroupRef.current) {
         featureGroupRef.current.clearLayers();
       }
@@ -3376,48 +3372,6 @@ The farmer can now login with Email credentials to access the dashboard and moni
                   User Profile
                 </h2>
               </div>
-              <SoilAnalysisOcrPanel
-                className="mb-4 sm:mb-6"
-                onApplied={({ soil, farmerName, mobile, village, gatNumber, sourceName }) => {
-                  setSoilOcrSourceName(sourceName);
-                  const nameParts = (farmerName || "").trim().split(/\s+/).filter(Boolean);
-                  const phoneDigits = (mobile || "").replace(/\D/g, "").slice(-10);
-                  setFormData((prev) => {
-                    const next = {
-                      ...prev,
-                      soil_report: true,
-                      soil_details: mergeSoilDetailsFromOcr(prev.soil_details, soil),
-                    };
-                    // Autofill profile only when OCR found a value (never wipe filled fields with blanks)
-                    if (phoneDigits.length === 10) {
-                      next.phone_number = phoneDigits;
-                      if (!prev.username?.trim()) next.username = phoneDigits;
-                    }
-                    if (nameParts.length >= 2) {
-                      next.first_name = nameParts[0];
-                      next.last_name = nameParts.slice(1).join(" ");
-                    } else if (nameParts.length === 1) {
-                      if (!prev.first_name?.trim()) next.first_name = nameParts[0];
-                    }
-                    return next;
-                  });
-                  if (village || gatNumber) {
-                    setPlots((prevPlots) => {
-                      if (prevPlots.length === 0) return prevPlots;
-                      return prevPlots.map((plot, index) =>
-                        index === 0
-                          ? {
-                              ...plot,
-                              village: village || plot.village,
-                              Group_Gat_No: gatNumber || plot.Group_Gat_No,
-                            }
-                          : plot,
-                      );
-                    });
-                  }
-                  setShowSoilModal(true);
-                }}
-              />
               <div className="grid grid-cols-1 gap-4 sm:gap-6 sm:grid-cols-2">
                 {userProfileFields.map((field) =>
                   renderFormField(

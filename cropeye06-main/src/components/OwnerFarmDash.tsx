@@ -52,6 +52,7 @@ import {
 } from "../utils/serviceUrls";
 import {
   fetchGrapesPlotDashboardData,
+  fetchGrapesScopeDashboardData,
   grapesPlotFormBody,
   ripeningMilestonesFromPayload,
   type BrixTimeSeriesPoint,
@@ -66,6 +67,7 @@ import {
 import {
   RECOVERY_QUALITY_CHART_PLOT_H,
   type VigourPixelPct,
+  fetchCanopyVigourAverage,
   parseCanopyVigourPixelSummary,
   vigourToBarRows,
   dominantVigourCategory,
@@ -77,11 +79,26 @@ import {
 } from "../api";
 import { fetchGrapesOwnerFarmersByFieldOfficer } from "../api/grapesOwnerHierarchy";
 import {
+  displayOwnerManagerName,
+  extractFarms,
+  isRealFieldOfficerId,
+  isRegisteredGrapesPlot,
+  resolveFarmAreaAcres,
+} from "../utils/ownerPortfolio";
+import {
   getStoredUserIndustry,
   isGrapesIndustry,
 } from "../utils/userIndustry";
-import { extractFarms, resolveFarmAreaAcres } from "../utils/ownerPortfolio";
-import { grapeVarietyLabel } from "../utils/grapeVarieties";
+import { farmMetricCardClass } from "../utils/industryDashTheme";
+import {
+  VARIETY_NOT_REPORTED,
+  resolveFarmOrFarmerVariety,
+} from "../utils/grapeVarieties";
+
+const METRIC_CARD = () =>
+  farmMetricCardClass(getStoredUserIndustry().crop_type);
+const METRIC_CARD_ACCENT = () =>
+  farmMetricCardClass(getStoredUserIndustry().crop_type, "accent");
 
 /** Prefer non-empty arrays; unwrap {results|data|farmers|items}. */
 function pickArray(...candidates: unknown[]): any[] {
@@ -176,6 +193,21 @@ function ownerPlotId(plot: any): string | null {
 function firstNonEmptyText(...values: unknown[]): string | null {
   for (const value of values) {
     if (typeof value === "string" && value.trim()) return value.trim();
+    if (typeof value === "number" && Number.isFinite(value)) return String(value);
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      const obj = value as Record<string, unknown>;
+      const nested = firstNonEmptyText(
+        obj.crop_variety,
+        obj.variety_display,
+        obj.variety,
+        obj.grafted_variety,
+        obj.label,
+        obj.name,
+        obj.value,
+        obj.code,
+      );
+      if (nested) return nested;
+    }
   }
   return null;
 }
@@ -285,6 +317,7 @@ type OwnerFarmDashProps = {
     farmerName?: string | null;
     cropType?: string | null;
     variety?: string | null;
+    varietySecondary?: string | null;
   };
 };
 
@@ -318,7 +351,7 @@ const OwnerFarmDash: React.FC<OwnerFarmDashProps> = ({ embedded }) => {
   void showDebugInfo;
 
   const lineStyles: LineStyles = {
-    growth: { color: "#22c55e", label: "Growth Index" },
+    growth: { color: "#22c55e", label: "NDVI (Growth)" },
     stress: { color: "#ef4444", label: "Crop Stress Index (CSI)" },
     water: { color: "#3b82f6", label: "Water Index" },
     moisture: { color: "#f59e0b", label: "Moisture Index" },
@@ -329,11 +362,12 @@ const OwnerFarmDash: React.FC<OwnerFarmDashProps> = ({ embedded }) => {
   const [plotCoordinates, setPlotCoordinates] = useState<[number, number][]>(
     [],
   );
+  // NDVI only for Growth by default — other index lines stay off until toggled.
   const [visibleLines, setVisibleLines] = useState<VisibleLines>({
     growth: true,
-    stress: true,
-    water: true,
-    moisture: true,
+    stress: false,
+    water: false,
+    moisture: false,
   });
 
   const [metrics, setMetrics] = useState<Metrics>({
@@ -409,6 +443,9 @@ const OwnerFarmDash: React.FC<OwnerFarmDashProps> = ({ embedded }) => {
   const [plotCoordinatesCache, setPlotCoordinatesCache] = useState<
     Map<string, [number, number][]>
   >(new Map());
+  /** NDVI / Growth raster from POST /analyze_Growth */
+  const [growthTileUrl, setGrowthTileUrl] = useState<string | null>(null);
+  const [growthTileLoading, setGrowthTileLoading] = useState(false);
 
   // Grapes owner: load managers (then FOs after manager pick) like sugarcane
   useEffect(() => {
@@ -461,7 +498,12 @@ const OwnerFarmDash: React.FC<OwnerFarmDashProps> = ({ embedded }) => {
         const filtered = teamFieldOfficersRaw.filter((fo: any) => {
           const mid =
             fo?.manager_id ?? fo?.manager?.id ?? fo?.managerId ?? null;
-          return mid != null && String(mid) === String(selectedManagerId);
+          const underManager =
+            mid != null && String(mid) === String(selectedManagerId);
+          if (!underManager) return false;
+          // Keep Unassigned bucket placeholders; hide industry-fo-* elsewhere.
+          if (String(selectedManagerId) === UNASSIGNED_TEAM_ID) return true;
+          return isRealFieldOfficerId(fo?.id ?? fo?.user_id);
         });
         setFieldOfficers(filtered);
         clearDownstream();
@@ -485,7 +527,14 @@ const OwnerFarmDash: React.FC<OwnerFarmDashProps> = ({ embedded }) => {
             detail?.data?.data,
             detail?.data?.results,
             detail?.data,
-          );
+          ).filter((fo: any) => {
+            if (!isRealFieldOfficerId(fo?.id ?? fo?.user_id)) return false;
+            const mid =
+              fo?.manager_id ?? fo?.manager?.id ?? fo?.managerId ?? null;
+            // Keep only FOs linked to this manager (null mid allowed only when
+            // getFieldOfficersByManager already scoped the list).
+            return mid == null || String(mid) === String(selectedManagerId);
+          });
           if (fos.length > 0) {
             setFieldOfficers(fos);
             clearDownstream();
@@ -705,7 +754,7 @@ const OwnerFarmDash: React.FC<OwnerFarmDashProps> = ({ embedded }) => {
           selectedFarmer.plot_list,
           selectedFarmer.plot,
           selectedFarmer.farms,
-        );
+        ).filter(isRegisteredGrapesPlot);
         const plotIds = farmerPlots
           .map(ownerPlotId)
           .filter(Boolean)
@@ -729,14 +778,9 @@ const OwnerFarmDash: React.FC<OwnerFarmDashProps> = ({ embedded }) => {
   }, [selectedFarmerId, farmersForSelectedOfficer]);
 
   useEffect(() => {
-    if (!selectedPlotId) {
-      setLoadingData(false);
-      return;
-    }
     let cancelled = false;
     setLoadingData(true);
     setBrixTrend([]);
-    setPlotCoordinatesFromState(selectedPlotId);
 
     (async () => {
       try {
@@ -755,6 +799,83 @@ const OwnerFarmDash: React.FC<OwnerFarmDashProps> = ({ embedded }) => {
             }
           : null;
 
+        // No plot selected → agroStats + yield, then /grapes/summary AVG
+        // (biomass + expected_yield) when summary arrives.
+        if (!selectedPlotId) {
+          if (!plots.length) {
+            if (!cancelled) setLoadingData(false);
+            return;
+          }
+          setLineChartData([]);
+          setStressEvents([]);
+          setNdreStressEvents([]);
+          setBrixTrend([]);
+          const applyScope = (metrics: {
+            brix: number | null;
+            brixMin: number | null;
+            brixMax: number | null;
+            recovery: number | null;
+            area: number | null;
+            biomass: number | null;
+            biomassMax?: number | null;
+            biomassMin?: number | null;
+            totalBiomass: number | null;
+            stressCount: number | null;
+            stressTotalDays?: number | null;
+            irrigationEvents: number | null;
+            daysToHarvest: number | null;
+            growthStage: string | null;
+            soilPH: number | null;
+            organicCarbonDensity: number | null;
+            actualYield: number | null;
+            sugarYieldMean: number | null;
+            fieldScore?: number | null;
+            cci?: number | null;
+          }) => {
+            if (cancelled) return;
+            setMetrics({
+              brix: metrics.brix,
+              brixMin: metrics.brixMin,
+              brixMax: metrics.brixMax,
+              recovery: metrics.recovery,
+              area: metrics.area ?? embedded?.areaAcres ?? null,
+              biomass: metrics.biomass,
+              biomassMax: metrics.biomassMax ?? null,
+              biomassMin: metrics.biomassMin ?? null,
+              totalBiomass: metrics.totalBiomass,
+              stressCount: metrics.stressCount,
+              stressTotalDays: metrics.stressTotalDays ?? null,
+              irrigationEvents: metrics.irrigationEvents,
+              expectedYield: metrics.sugarYieldMean,
+              daysToHarvest: metrics.daysToHarvest,
+              growthStage: metrics.growthStage,
+              soilPH: metrics.soilPH,
+              organicCarbonDensity: metrics.organicCarbonDensity,
+              actualYield: metrics.actualYield,
+              cnRatio: null,
+              sugarYieldMean: metrics.sugarYieldMean,
+              sugarYieldMax: metrics.brixMax,
+              sugarYieldMin: metrics.brixMin,
+              fieldScore: metrics.fieldScore ?? null,
+              cci: metrics.cci ?? null,
+            });
+          };
+          const { metrics } = await fetchGrapesScopeDashboardData(
+            plots,
+            BASE_URL,
+            { get: getCache, set: setCache },
+            fetch,
+            ownerProfile,
+            (partial) => {
+              applyScope(partial);
+              if (!cancelled) setLoadingData(false);
+            },
+          );
+          applyScope(metrics);
+          return;
+        }
+
+        setPlotCoordinatesFromState(selectedPlotId);
         const { metrics, lineChartData, stressEvents, brixSeries } =
           await fetchGrapesPlotDashboardData(
             selectedPlotId,
@@ -806,7 +927,7 @@ const OwnerFarmDash: React.FC<OwnerFarmDashProps> = ({ embedded }) => {
     return () => {
       cancelled = true;
     };
-  }, [selectedPlotId]);
+  }, [selectedPlotId, plots.join("|"), selectedFarmerId]);
 
   useEffect(() => {
     if (lineChartData.length > 0) {
@@ -1342,7 +1463,7 @@ const OwnerFarmDash: React.FC<OwnerFarmDashProps> = ({ embedded }) => {
     );
   };
 
-  // Map auto-center component (from Harvest Dashboard)
+  // Map auto-center — zoomed-in by default so Growth tiles fill the viewport.
   function MapAutoCenter({
     center,
     boundary,
@@ -1353,20 +1474,21 @@ const OwnerFarmDash: React.FC<OwnerFarmDashProps> = ({ embedded }) => {
     const map = useMap();
     useEffect(() => {
       if (boundary.length > 2) {
-        map.fitBounds(boundary, { padding: [30, 30], maxZoom: 18 });
+        map.fitBounds(boundary, { padding: [16, 16], maxZoom: 19 });
       } else {
-        map.setView(center, map.getZoom());
+        map.setView(center, 18, { animate: false });
       }
     }, [center, boundary, map]);
     return null;
   }
 
   const getPlotBorderStyle = () => ({
-    color: "#ffffff",
-    fillColor: "#10b981",
+    color: "#FFD700",
+    fillColor: growthTileUrl ? "#000000" : "#10b981",
     weight: 3,
     opacity: 1,
-    fillOpacity: 0.3,
+    // Transparent fill when Growth NDVI tiles are on so the raster shows through.
+    fillOpacity: growthTileUrl ? 0 : 0.3,
   });
 
   // Biomass data setup (same as FarmerDashboard)
@@ -1392,13 +1514,25 @@ const OwnerFarmDash: React.FC<OwnerFarmDashProps> = ({ embedded }) => {
   const [vigourChartLoading, setVigourChartLoading] = useState(false);
 
   useEffect(() => {
+    let cancelled = false;
+
+    // All plots / scope → Railway canopy vigour AVG
+    // https://cropeye-grapes-admin-production.up.railway.app/grapes/canopy-vigour/average
     if (!selectedPlotId) {
       setVigourPixelPct(null);
-      setVigourChartLoading(false);
-      return;
+      setVigourChartLoading(true);
+      void fetchCanopyVigourAverage()
+        .then((parsed) => {
+          if (!cancelled) setVigourPixelPct(parsed);
+        })
+        .finally(() => {
+          if (!cancelled) setVigourChartLoading(false);
+        });
+      return () => {
+        cancelled = true;
+      };
     }
 
-    let cancelled = false;
     const cached = getCache(`canopyVigour_${selectedPlotId}`);
     if (cached) {
       const parsed = parseCanopyVigourPixelSummary(cached);
@@ -1426,7 +1560,8 @@ const OwnerFarmDash: React.FC<OwnerFarmDashProps> = ({ embedded }) => {
         });
         if (cancelled) return;
         if (!res.ok) {
-          setVigourPixelPct(null);
+          const avg = await fetchCanopyVigourAverage();
+          if (!cancelled) setVigourPixelPct(avg);
           return;
         }
         const data = await res.json();
@@ -1434,9 +1569,101 @@ const OwnerFarmDash: React.FC<OwnerFarmDashProps> = ({ embedded }) => {
         const parsed = parseCanopyVigourPixelSummary(data);
         setVigourPixelPct(parsed);
       } catch {
-        if (!cancelled) setVigourPixelPct(null);
+        if (!cancelled) {
+          const avg = await fetchCanopyVigourAverage().catch(() => null);
+          setVigourPixelPct(avg);
+        }
       } finally {
         if (!cancelled) setVigourChartLoading(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedPlotId]);
+
+  // Growth NDVI tiles — POST /analyze_Growth (same endpoint as farmer Map).
+  useEffect(() => {
+    if (!selectedPlotId) {
+      setGrowthTileUrl(null);
+      setGrowthTileLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    const plotName = toBackendPlotName(selectedPlotId) || selectedPlotId;
+    const endDate = new Date().toISOString().slice(0, 10);
+    const cacheKey = `growth_${plotName}_${endDate}`;
+
+    const extractTileUrl = (data: any): string | null => {
+      if (!data || typeof data !== "object") return null;
+      const candidates = [
+        data?.features?.[0]?.properties?.tile_url,
+        data?.features?.[0]?.properties?.tileURL,
+        data?.features?.[0]?.properties?.tileServerUrl,
+        data?.features?.[0]?.properties?.tiles,
+        data?.properties?.tile_url,
+        data?.tile_url,
+        data?.tileURL,
+        data?.tileServerUrl,
+      ].filter(Boolean);
+      for (const c of candidates) {
+        if (Array.isArray(c) && typeof c[0] === "string") {
+          if (c[0].includes("{z}") && c[0].includes("{x}") && c[0].includes("{y}")) {
+            return c[0];
+          }
+        }
+        if (
+          typeof c === "string" &&
+          c.includes("{z}") &&
+          c.includes("{x}") &&
+          c.includes("{y}")
+        ) {
+          return c;
+        }
+      }
+      return null;
+    };
+
+    const applyPayload = (data: unknown) => {
+      const url = extractTileUrl(data);
+      if (!cancelled) setGrowthTileUrl(url);
+    };
+
+    const cached = getCache(cacheKey);
+    if (cached) {
+      applyPayload(cached);
+      setGrowthTileLoading(false);
+      return;
+    }
+
+    setGrowthTileLoading(true);
+    setGrowthTileUrl(null);
+
+    (async () => {
+      try {
+        const baseUrl = getGrapesAdminBaseUrl().replace(/\/+$/, "");
+        const url = `${baseUrl}/analyze_Growth?plot_name=${encodeURIComponent(plotName)}&end_date=${endDate}&days_back=7`;
+        const resp = await fetch(url, {
+          method: "POST",
+          mode: "cors",
+          credentials: "omit",
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "application/json",
+          },
+        });
+        if (!resp.ok) throw new Error(`analyze_Growth ${resp.status}`);
+        const data = await resp.json();
+        if (cancelled) return;
+        setCache(cacheKey, data);
+        applyPayload(data);
+      } catch (err) {
+        console.warn("[OwnerFarmDash] analyze_Growth failed:", err);
+        if (!cancelled) setGrowthTileUrl(null);
+      } finally {
+        if (!cancelled) setGrowthTileLoading(false);
       }
     })();
 
@@ -1484,8 +1711,13 @@ const OwnerFarmDash: React.FC<OwnerFarmDashProps> = ({ embedded }) => {
       selectedFarmerRecord?.plot,
       selectedFarmerRecord?.farms,
     ).find((p) => ownerPlotId(p) === String(selectedPlotId));
-    const farms = plot ? extractFarms(plot) : [];
-    const farm = farms[0] ?? {};
+    const farmerFarms = pickArray(
+      selectedFarmerRecord?.farms,
+      selectedFarmerRecord?.farm_list,
+      selectedFarmerRecord?.farm,
+    );
+    const farms = plot ? extractFarms(plot) : farmerFarms;
+    const farm = farms[0] ?? farmerFarms[0] ?? {};
     const crop = firstNonEmptyText(
       farm?.crop_type?.crop_type,
       farm?.crop_type?.name,
@@ -1499,21 +1731,12 @@ const OwnerFarmDash: React.FC<OwnerFarmDashProps> = ({ embedded }) => {
       selectedFarmerRecord?.crop_type?.crop_type,
       selectedFarmerRecord?.crop_type,
     );
-    const rawVariety = firstNonEmptyText(
-      ...farms.map((f) => f?.crop_type?.crop_variety),
-      farm?.plantation?.grafted_variety,
-      farm?.grafted_variety,
-      farm?.variety_display,
-      farm?.variety,
-      farm?.crop_variety,
-      farm?.crop_type?.variety,
-      plot?.variety,
-      plot?.crop_variety,
-      plot?.grafted_variety,
-      selectedFarmerRecord?.variety_display,
-      selectedFarmerRecord?.variety,
-      selectedFarmerRecord?.crop_variety,
-      selectedFarmerRecord?.grafted_variety,
+    const resolvedVariety = resolveFarmOrFarmerVariety(
+      farm,
+      plot,
+      selectedFarmerRecord,
+      ...farms,
+      ...farmerFarms,
     );
 
     const areaAcres = farms.reduce(
@@ -1524,7 +1747,8 @@ const OwnerFarmDash: React.FC<OwnerFarmDashProps> = ({ embedded }) => {
     return {
       areaAcres: areaAcres > 0 ? areaAcres : null,
       crop,
-      variety: rawVariety ? grapeVarietyLabel(rawVariety) : null,
+      variety: resolvedVariety.code ? resolvedVariety.label : null,
+      varietySecondary: resolvedVariety.secondary,
       foundationPruningDate: firstNonEmptyText(
         farm?.foundation_pruning_date,
         farm?.plantation?.foundation_pruning_date,
@@ -1555,6 +1779,8 @@ const OwnerFarmDash: React.FC<OwnerFarmDashProps> = ({ embedded }) => {
   const summaryCrop =
     embedded?.cropType ?? selectedFieldSummary.crop ?? (embedded ? "Grapes" : null);
   const summaryVariety = embedded?.variety ?? selectedFieldSummary.variety;
+  const summaryVarietySecondary =
+    embedded?.varietySecondary ?? selectedFieldSummary.varietySecondary ?? null;
   const foundationPruningSummaryDate =
     savedFoundationPruningDate ?? selectedFieldSummary.foundationPruningDate;
   const fruitPruningSummaryDate =
@@ -1840,7 +2066,11 @@ const OwnerFarmDash: React.FC<OwnerFarmDashProps> = ({ embedded }) => {
                             key={`manager-${manager.id}`}
                             value={String(manager.id)}
                           >
-                            {manager.first_name} {manager.last_name} (
+                            {displayOwnerManagerName(
+                              `${manager.first_name ?? ""} ${manager.last_name ?? ""}`.trim() ||
+                                manager.username,
+                            )}{" "}
+                            (
                             {manager.field_officers_count ??
                               manager.field_officers?.length ??
                               "—"}{" "}
@@ -1998,7 +2228,7 @@ const OwnerFarmDash: React.FC<OwnerFarmDashProps> = ({ embedded }) => {
       <div className={embedded ? "space-y-4" : "max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-4"}>
         {/* Top Priority Metrics - same 4 cards as sugarcane */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 items-stretch">
-          <div className="bg-[#f8f9fa] rounded-xl shadow-md p-5 hover:shadow-lg transition-all duration-300 flex flex-col h-full relative overflow-hidden" style={{ boxShadow: '0 2px 8px rgba(0,0,0,0.08)' }}>
+          <div className={`${METRIC_CARD()} p-5`}>
             <div className="flex items-center justify-end mb-2 pt-2 relative z-10">
               <div className="text-right">
                 <div className="text-3xl font-bold" style={{ color: '#212121', fontFamily: 'Inter, Poppins, sans-serif' }}>
@@ -2021,7 +2251,15 @@ const OwnerFarmDash: React.FC<OwnerFarmDashProps> = ({ embedded }) => {
                     Crop <span className="ml-1 font-semibold text-gray-800">{summaryCrop || "—"}</span>
                   </p>
                   <p className="min-w-0 truncate text-gray-500">
-                    Variety <span className="ml-1 font-semibold text-gray-800">{summaryVariety || "—"}</span>
+                    Variety{" "}
+                    <span className="ml-1 font-semibold text-gray-800">
+                      {summaryVariety || VARIETY_NOT_REPORTED}
+                    </span>
+                    {summaryVarietySecondary ? (
+                      <span className="ml-1 font-normal text-gray-400">
+                        ({summaryVarietySecondary})
+                      </span>
+                    ) : null}
                   </p>
                   <p className="min-w-0 truncate text-gray-500">
                     Foundation <span className="ml-1 font-semibold text-gray-800">{formatSummaryDate(foundationPruningSummaryDate)}</span>
@@ -2035,7 +2273,7 @@ const OwnerFarmDash: React.FC<OwnerFarmDashProps> = ({ embedded }) => {
             <p className={`text-sm font-medium ${embedded ? "mt-auto pt-2" : "mt-auto pt-3"} relative z-10`} style={{ color: '#616161' }}>Field Area</p>
           </div>
 
-          <div className="bg-[#f8f9fa] rounded-xl shadow-md p-4 hover:shadow-lg transition-all duration-300 flex flex-col h-full relative overflow-hidden" style={{ boxShadow: '0 2px 8px rgba(0,0,0,0.08)' }}>
+          <div className={`${METRIC_CARD()} p-4`}>
             <div className="flex items-center justify-end mb-2 relative z-10">
               <CropStageValue plotId={selectedPlotId} />
             </div>
@@ -2047,10 +2285,7 @@ const OwnerFarmDash: React.FC<OwnerFarmDashProps> = ({ embedded }) => {
             </p>
           </div>
 
-          <div
-            className="rounded-xl p-4 hover:shadow-lg transition-all duration-300 flex flex-col h-full relative overflow-hidden"
-            style={{ boxShadow: '0 2px 8px rgba(0,0,0,0.08)', backgroundColor: '#f3f5e9' }}
-          >
+          <div className={`${METRIC_CARD_ACCENT()} p-4`}>
             <Calendar
               className="absolute left-7 top-7 w-12 h-12 opacity-100 z-0 pointer-events-none select-none"
               strokeWidth={2}
@@ -2106,7 +2341,7 @@ const OwnerFarmDash: React.FC<OwnerFarmDashProps> = ({ embedded }) => {
             </p>
           </div>
 
-          <div className="bg-[#f8f9fa] rounded-xl shadow-md p-4 hover:shadow-lg transition-all duration-300 flex flex-col h-full relative overflow-hidden" style={{ boxShadow: '0 2px 8px rgba(0,0,0,0.08)' }}>
+          <div className={`${METRIC_CARD()} p-4`}>
             <div className="flex items-center justify-between mb-3 relative z-10">
               <Beaker className="w-8 h-8 text-blue-600" />
               <div className="text-right">
@@ -2170,12 +2405,18 @@ const OwnerFarmDash: React.FC<OwnerFarmDashProps> = ({ embedded }) => {
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-4">
           <LightIntensityCard location={plotCoordinates.length > 0 ? mapCenter : null} />
 
-          <div className="bg-[#f8f9fa] rounded-xl shadow-md p-4 hover:shadow-lg transition-all duration-300" style={{ boxShadow: '0 2px 8px rgba(0,0,0,0.08)' }}>
+          <div className={`${METRIC_CARD()} p-4`}>
             <div className="flex items-center justify-between mb-2">
               <Gauge className="w-7 h-7 text-green-600" />
               <div className="text-right">
                 <div className="text-2xl font-bold" style={{ color: '#212121' }}>
-                  {metrics.fieldScore != null ? metrics.fieldScore.toFixed(1) : "-"}
+                  {loadingData ? (
+                    <Loader2 className="w-5 h-5 animate-spin" />
+                  ) : metrics.fieldScore != null ? (
+                    metrics.fieldScore.toFixed(1)
+                  ) : (
+                    "-"
+                  )}
                 </div>
                 <div className="text-sm font-semibold text-green-600">%</div>
               </div>
@@ -2183,7 +2424,7 @@ const OwnerFarmDash: React.FC<OwnerFarmDashProps> = ({ embedded }) => {
             <p className="text-xs font-medium mt-2" style={{ color: '#616161' }}>Field Score</p>
           </div>
 
-          <div className="bg-[#f8f9fa] rounded-xl shadow-md p-4 hover:shadow-lg transition-all duration-300" style={{ boxShadow: '0 2px 8px rgba(0,0,0,0.08)' }}>
+          <div className={`${METRIC_CARD()} p-4`}>
             <div className="flex items-center justify-between mb-2">
               <BarChart3 className="w-7 h-7 text-indigo-600" />
               <div className="text-right">
@@ -2196,7 +2437,7 @@ const OwnerFarmDash: React.FC<OwnerFarmDashProps> = ({ embedded }) => {
             <p className="text-xs font-medium mt-2" style={{ color: '#616161' }}>Expected Yield</p>
           </div>
 
-          <div className="bg-[#f8f9fa] rounded-xl shadow-md p-4 hover:shadow-lg transition-all duration-300" style={{ boxShadow: '0 2px 8px rgba(0,0,0,0.08)' }}>
+          <div className={`${METRIC_CARD()} p-4`}>
             <div className="flex items-center justify-between mb-2">
               <Sprout className="w-7 h-7 text-green-600" />
               <div className="text-right">
@@ -2216,7 +2457,7 @@ const OwnerFarmDash: React.FC<OwnerFarmDashProps> = ({ embedded }) => {
             className="text-left w-full"
             title="Click to show Crop Stress Index (CSI) events on the chart"
           >
-            <div className="bg-[#f8f9fa] rounded-xl shadow-md p-4 hover:shadow-lg transition-all duration-300 border border-red-100" style={{ boxShadow: '0 2px 8px rgba(0,0,0,0.08)' }}>
+            <div className={`${METRIC_CARD()} border border-red-100/80 p-4`}>
               <div className="flex items-center justify-between mb-2">
                 <Activity className="w-7 h-7 text-red-500" />
                 <div className="text-right">
@@ -2232,7 +2473,7 @@ const OwnerFarmDash: React.FC<OwnerFarmDashProps> = ({ embedded }) => {
             </div>
           </button>
 
-          <div className="bg-[#f8f9fa] rounded-xl shadow-md p-4 hover:shadow-lg transition-all duration-300" style={{ boxShadow: '0 2px 8px rgba(0,0,0,0.08)' }}>
+          <div className={`${METRIC_CARD()} p-4`}>
             <div className="flex items-center justify-between mb-2">
               <Activity className="w-7 h-7 text-pink-500" />
               <div className="text-right">
@@ -2264,12 +2505,12 @@ const OwnerFarmDash: React.FC<OwnerFarmDashProps> = ({ embedded }) => {
 
         {!embedded && (<>
         {/* Map and Status Section */}
-        <section className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <section className="grid grid-cols-1 items-start gap-4 lg:grid-cols-3 lg:gap-5">
           {/* Map */}
-          <div className="lg:col-span-2 bg-white rounded-xl shadow-lg overflow-hidden">
+          <div className="self-start overflow-hidden rounded-xl bg-white shadow-lg lg:col-span-2">
             <div
               ref={mapWrapperRef}
-              className="relative w-full h-[400px] sm:h-[400px] md:h-[450px] lg:h-[500px] xl:h-full min-h-[300px]"
+              className="relative h-[300px] w-full min-h-[260px] overflow-hidden bg-slate-200 sm:h-[340px] lg:h-[380px]"
             >
               {/* Fullscreen Toggle */}
               <div
@@ -2305,12 +2546,23 @@ const OwnerFarmDash: React.FC<OwnerFarmDashProps> = ({ embedded }) => {
                 </div>
               </div>
 
+              {growthTileLoading && (
+                <div className="absolute bottom-3 left-3 z-20 rounded-md bg-black/55 px-2.5 py-1 text-[11px] font-medium text-white pointer-events-none">
+                  Loading Growth tiles…
+                </div>
+              )}
+              {growthTileUrl && !growthTileLoading && (
+                <div className="absolute bottom-3 left-3 z-20 rounded-md bg-emerald-800/80 px-2.5 py-1 text-[11px] font-medium text-white pointer-events-none">
+                  Growth (NDVI)
+                </div>
+              )}
+
               <MapContainer
                 key={mapKey}
                 center={mapCenter}
-                zoom={16}
-                minZoom={10}
-                maxZoom={20}
+                zoom={18}
+                minZoom={12}
+                maxZoom={22}
                 className="w-full h-full z-0"
                 style={{
                   height: "100%",
@@ -2323,14 +2575,23 @@ const OwnerFarmDash: React.FC<OwnerFarmDashProps> = ({ embedded }) => {
                 <TileLayer
                   url="http://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}"
                   attribution="© Google"
-                  maxZoom={20}
-                  maxNativeZoom={18}
-                  minZoom={10}
+                  maxZoom={22}
+                  maxNativeZoom={20}
+                  minZoom={12}
                   tileSize={256}
                   zoomOffset={0}
                   updateWhenZooming={false}
                   updateWhenIdle={true}
                 />
+                {growthTileUrl && (
+                  <TileLayer
+                    url={growthTileUrl}
+                    opacity={0.7}
+                    maxZoom={22}
+                    minZoom={12}
+                    tileSize={256}
+                  />
+                )}
                 {plotCoordinates.length > 0 && (
                   <Polygon
                     positions={plotCoordinates}
@@ -2672,7 +2933,7 @@ const OwnerFarmDash: React.FC<OwnerFarmDashProps> = ({ embedded }) => {
 
           <ChartLegend />
 
-          <div className="h-80 sm:h-96 md:h-[28rem] bg-gradient-to-br from-blue-50 to-indigo-50 rounded-lg px-0 sm:px-3 -mx-2 sm:mx-0">
+          <div className="-mx-2 h-56 rounded-lg bg-gradient-to-br from-blue-50 to-indigo-50 px-0 sm:mx-0 sm:h-64 sm:px-3 md:h-72">
             <ResponsiveContainer width="100%" height="100%">
               <ComposedChart
                 data={combinedChartData}

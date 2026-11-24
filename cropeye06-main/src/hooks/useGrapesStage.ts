@@ -190,6 +190,35 @@ export function growthStageSummaryFromNames(
   };
 }
 
+/**
+ * Map GET /grapes/summary `growth_stage_summary`
+ * e.g. `{ "Beginning Veraison": 28, "Berry Development": 5, … }`.
+ */
+export function growthStageSummaryFromRecord(
+  summary: unknown,
+  totalPlots?: number | null,
+): GrowthStageSummary {
+  if (!summary || typeof summary !== "object" || Array.isArray(summary)) {
+    return { current: null, rows: [], known: 0, total: totalPlots ?? 0 };
+  }
+  const rows: GrowthStageSummaryRow[] = [];
+  let known = 0;
+  for (const [stage, raw] of Object.entries(summary as Record<string, unknown>)) {
+    const name = String(stage || "").trim();
+    const count = typeof raw === "number" ? raw : Number(raw);
+    if (!name || !Number.isFinite(count) || count <= 0) continue;
+    rows.push({ stage: name, count });
+    known += count;
+  }
+  rows.sort((a, b) => b.count - a.count || a.stage.localeCompare(b.stage));
+  return {
+    current: rows[0]?.stage ?? null,
+    rows,
+    known,
+    total: totalPlots != null && Number.isFinite(totalPlots) ? totalPlots : known,
+  };
+}
+
 /** Current grapes growth stage for a plot from GET /grapes/stages (grapes-admin). */
 export function useGrapesStage(plotId: string | null | undefined) {
   const [data, setData] = useState<GrapesStagesResponse | null>(null);

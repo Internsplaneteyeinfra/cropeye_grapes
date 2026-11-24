@@ -43,11 +43,12 @@ import {
   CloudSun,
   Star,
   Gauge,
+  Grape,
   Sprout,
 } from "lucide-react";
 import "leaflet/dist/leaflet.css";
 import axios from "axios";
-import { getCache, removeCache, setCache } from "../utils/cache";
+import { getCache, setCache } from "../utils/cache";
 import { getBackendApiBaseUrl, getEventsBaseUrl, getGrapesAdminBaseUrl } from "../utils/serviceUrls";
 import { grapesPlotFormBody, ripeningMilestonesFromPayload } from "../utils/grapesEventsBundle";
 import {
@@ -58,11 +59,15 @@ import { fetchPlotHarvestInfo } from "../utils/harvestStatusService";
 import { getRecentFarmers } from "../api";
 import { getUserRole } from "../utils/auth";
 import { useFarmerProfile } from "../hooks/useFarmerProfile";
-import { fetchRiskAssessmentFromApi } from "./pestt/meter/riskAssessmentService";
-import type { RiskAssessmentResult } from "./pestt/meter/riskAssessmentService";
+import { getStoredUserIndustry } from "../utils/userIndustry";
+import { farmMetricCardClass } from "../utils/industryDashTheme";
 
 // Constants (same as FarmerDashboard)
 const BASE_URL = getEventsBaseUrl();
+const METRIC_CARD = () =>
+  farmMetricCardClass(getStoredUserIndustry().crop_type);
+const METRIC_CARD_ACCENT = () =>
+  farmMetricCardClass(getStoredUserIndustry().crop_type, "accent");
 // const OPTIMAL_BIOMASS = 150;
 // const SOIL_API_URL = "https://cropeye-grapes-admin-production.up.railway.app";
 // const SOIL_DATE = "2025-10-03";
@@ -255,10 +260,6 @@ const OfficerDashboard: React.FC = () => {
   const [loadingFarmers, setLoadingFarmers] = useState<boolean>(false);
   const [loadingData, setLoadingData] = useState<boolean>(false);
   const [showDebugInfo, setShowDebugInfo] = useState(false);
-  const [pestDiseaseRisk, setPestDiseaseRisk] = useState<RiskAssessmentResult | null>(null);
-  const [pestDiseaseLoading, setPestDiseaseLoading] = useState(false);
-  const [pestDiseaseError, setPestDiseaseError] = useState<string | null>(null);
-  const [pestDiseaseRefreshVersion, setPestDiseaseRefreshVersion] = useState(0);
 
   const lineStyles: LineStyles = {
     growth: { color: "#22c55e", label: "Growth Index", icon: TrendingUp },
@@ -435,50 +436,7 @@ const OfficerDashboard: React.FC = () => {
     }
   }, [selectedPlotId]);
 
-  useEffect(() => {
-    let cancelled = false;
-
-    if (!selectedPlotId) {
-      setPestDiseaseRisk(null);
-      setPestDiseaseLoading(false);
-      setPestDiseaseError(null);
-      return () => {
-        cancelled = true;
-      };
-    }
-
-    const cacheKey = `farmCropStatusRiskAssessment_${selectedPlotId}_${new Date().toISOString().slice(0, 10)}`;
-    const cachedAssessment = getCache(cacheKey, 30 * 60 * 1000);
-
-    setPestDiseaseRisk(cachedAssessment);
-    setPestDiseaseError(null);
-    setPestDiseaseLoading(!cachedAssessment);
-
-    if (!cachedAssessment) {
-      void fetchRiskAssessmentFromApi(selectedPlotId)
-        .then((result) => {
-          if (cancelled) return;
-          if (!result) {
-            setPestDiseaseError("Risk data is currently unavailable for this plot.");
-            return;
-          }
-          setPestDiseaseRisk(result.assessment);
-          setCache(cacheKey, result.assessment);
-        })
-        .catch((error: unknown) => {
-          if (cancelled) return;
-          console.error("Failed to load pest and disease risk:", error);
-          setPestDiseaseError("Could not load pest and disease risk. Please try again.");
-        })
-        .finally(() => {
-          if (!cancelled) setPestDiseaseLoading(false);
-        });
-    }
-
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedPlotId, pestDiseaseRefreshVersion]);
+  // Pest & Disease Risk card removed from Field Officer Farm Crop Status (no fetch / no UI).
 
   // Ripening / Harvest milestones for selected plot
   useEffect(() => {
@@ -1685,7 +1643,7 @@ const OfficerDashboard: React.FC = () => {
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-4">
         {/* Top Priority Metrics - 4 Key Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 items-stretch">
-          <div className="bg-[#f8f9fa] rounded-xl shadow-md p-5 hover:shadow-lg transition-all duration-300 flex flex-col h-full relative overflow-hidden" style={{ boxShadow: '0 2px 8px rgba(0,0,0,0.08)' }}>
+          <div className={`${METRIC_CARD()} p-5`}>
             <div className="flex items-center justify-end mb-2 pt-2 relative z-10">
               <div className="text-right">
                 <div className="text-3xl font-bold" style={{ color: '#212121', fontFamily: 'Inter, Poppins, sans-serif' }}>
@@ -1701,7 +1659,7 @@ const OfficerDashboard: React.FC = () => {
             <p className="text-sm font-medium mt-auto pt-3 relative z-10" style={{ color: '#616161' }}>Field Area</p>
           </div>
 
-          <div className="bg-[#f8f9fa] rounded-xl shadow-md p-4 hover:shadow-lg transition-all duration-300 flex flex-col h-full relative overflow-hidden" style={{ boxShadow: '0 2px 8px rgba(0,0,0,0.08)' }}>
+          <div className={`${METRIC_CARD()} p-4`}>
             <div className="flex items-center justify-end mb-2 relative z-10">
               <CropStageValue plotId={selectedPlotId} />
             </div>
@@ -1710,10 +1668,7 @@ const OfficerDashboard: React.FC = () => {
             </p>
           </div>
 
-          <div
-            className="rounded-xl p-4 hover:shadow-lg transition-all duration-300 flex flex-col h-full relative overflow-hidden"
-            style={{ boxShadow: '0 2px 8px rgba(0,0,0,0.08)', backgroundColor: '#f3f5e9' }}
-          >
+          <div className={`${METRIC_CARD_ACCENT()} p-4`}>
             <Calendar
               className="absolute left-7 top-7 w-12 h-12 opacity-100 z-0 pointer-events-none select-none"
               strokeWidth={2}
@@ -1752,12 +1707,12 @@ const OfficerDashboard: React.FC = () => {
             </p>
           </div>
 
-          <div className="bg-[#f8f9fa] rounded-xl shadow-md p-4 hover:shadow-lg transition-all duration-300 flex flex-col h-full relative overflow-hidden" style={{ boxShadow: '0 2px 8px rgba(0,0,0,0.08)' }}>
-            <img
-              src="/Image/crop images/yield.png"
-              alt=""
+          <div className={`${METRIC_CARD()} p-4`}>
+            {/* yield.png is not in public/ — use icon so FO card never shows a broken image */}
+            <Grape
               aria-hidden
-              className="absolute left-4 top-5 w-20 h-20 object-contain opacity-100 z-0 pointer-events-none select-none"
+              className="pointer-events-none absolute left-4 top-5 z-0 h-16 w-16 text-emerald-500/80"
+              strokeWidth={1.5}
             />
             <div className="flex items-center justify-end mb-2 relative z-10">
               <div className="text-right">
@@ -1786,7 +1741,7 @@ const OfficerDashboard: React.FC = () => {
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-4">
           <LightIntensityCard location={plotCoordinates.length > 0 ? mapCenter : null} />
 
-          <div className="bg-[#f8f9fa] rounded-xl shadow-md p-4 hover:shadow-lg transition-all duration-300" style={{ boxShadow: '0 2px 8px rgba(0,0,0,0.08)' }}>
+          <div className={`${METRIC_CARD()} p-4`}>
             <div className="flex items-center justify-between mb-2">
               <Gauge className="w-7 h-7 text-green-600" />
               <div className="text-right">
@@ -1799,7 +1754,7 @@ const OfficerDashboard: React.FC = () => {
             <p className="text-xs font-medium mt-2" style={{ color: '#616161' }}>Field Score</p>
           </div>
 
-          <div className="bg-[#f8f9fa] rounded-xl shadow-md p-4 hover:shadow-lg transition-all duration-300" style={{ boxShadow: '0 2px 8px rgba(0,0,0,0.08)' }}>
+          <div className={`${METRIC_CARD()} p-4`}>
             <div className="flex items-center justify-between mb-2">
               <BarChart3 className="w-7 h-7 text-indigo-600" />
               <div className="text-right">
@@ -1812,7 +1767,7 @@ const OfficerDashboard: React.FC = () => {
             <p className="text-xs font-medium mt-2" style={{ color: '#616161' }}>Expected Yield</p>
           </div>
 
-          <div className="bg-[#f8f9fa] rounded-xl shadow-md p-4 hover:shadow-lg transition-all duration-300" style={{ boxShadow: '0 2px 8px rgba(0,0,0,0.08)' }}>
+          <div className={`${METRIC_CARD()} p-4`}>
             <div className="flex items-center justify-between mb-2">
               <Sprout className="w-7 h-7 text-green-600" />
               <div className="text-right">
@@ -1832,7 +1787,7 @@ const OfficerDashboard: React.FC = () => {
             className="text-left w-full"
             title="Click to show Crop Stress Index (CSI) events on the chart"
           >
-            <div className="bg-[#f8f9fa] rounded-xl shadow-md p-4 hover:shadow-lg transition-all duration-300 border border-red-100" style={{ boxShadow: '0 2px 8px rgba(0,0,0,0.08)' }}>
+            <div className={`${METRIC_CARD()} border border-red-100/80 p-4`}>
               <div className="flex items-center justify-between mb-2">
                 <Activity className="w-7 h-7 text-red-500" />
                 <div className="text-right">
@@ -1848,7 +1803,7 @@ const OfficerDashboard: React.FC = () => {
             </div>
           </button>
 
-          <div className="bg-[#f8f9fa] rounded-xl shadow-md p-4 hover:shadow-lg transition-all duration-300" style={{ boxShadow: '0 2px 8px rgba(0,0,0,0.08)' }}>
+          <div className={`${METRIC_CARD()} p-4`}>
             <div className="flex items-center justify-between mb-2">
               <Activity className="w-7 h-7 text-pink-500" />
               <div className="text-right">
@@ -1877,86 +1832,6 @@ const OfficerDashboard: React.FC = () => {
             </div>
           </div>
         </div>
-
-        <section className="bg-white rounded-xl shadow-lg p-5">
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
-            <div>
-              <h2 className="text-lg font-semibold text-gray-800">Pest &amp; Disease Risk</h2>
-              <p className="text-sm text-gray-500">
-                Current risk assessment for {selectedPlotId || "the selected plot"}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                const assessmentDate = new Date().toISOString().slice(0, 10);
-                removeCache(`farmCropStatusRiskAssessment_${selectedPlotId}_${assessmentDate}`);
-                setPestDiseaseRefreshVersion((version) => version + 1);
-              }}
-              disabled={!selectedPlotId || pestDiseaseLoading}
-              className="inline-flex items-center justify-center gap-2 rounded-lg border border-gray-300 px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {pestDiseaseLoading && <Loader2 className="h-4 w-4 animate-spin" />}
-              Refresh
-            </button>
-          </div>
-
-          {!selectedPlotId && (
-            <p className="text-sm text-gray-500">Select a plot to load its pest and disease status.</p>
-          )}
-          {pestDiseaseLoading && (
-            <div className="flex items-center gap-2 text-sm text-gray-600" role="status">
-              <Loader2 className="h-4 w-4 animate-spin" />
-              Fetching risk assessment…
-            </div>
-          )}
-          {pestDiseaseError && (
-            <p className="text-sm text-red-700" role="alert">{pestDiseaseError}</p>
-          )}
-          {pestDiseaseRisk && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              {([
-                { title: "Pests", buckets: pestDiseaseRisk.pests },
-                { title: "Diseases", buckets: pestDiseaseRisk.diseases },
-              ] as const).map(({ title, buckets }) => (
-                <article key={title} className="rounded-lg border border-gray-200 p-4">
-                  <h3 className="font-semibold text-gray-800 mb-3">{title}</h3>
-                  <div className="space-y-3">
-                    {([
-                      { level: "High", color: "border-red-200 bg-red-50 text-red-800" },
-                      { level: "Moderate", color: "border-amber-200 bg-amber-50 text-amber-800" },
-                      { level: "Low", color: "border-green-200 bg-green-50 text-green-800" },
-                    ] as const).map(({ level, color }) => (
-                      <div key={level} className={`rounded-md border p-3 ${color}`}>
-                        <div className="flex items-center justify-between font-medium">
-                          <span>{level} risk</span>
-                          <span>{buckets[level].length}</span>
-                        </div>
-                        {buckets[level].length > 0 ? (
-                          <ul className="mt-2 list-disc pl-5 text-sm">
-                            {buckets[level].map((name, index) => (
-                              <li key={`${name}-${index}`} className="break-words">{name}</li>
-                            ))}
-                          </ul>
-                        ) : (
-                          <p className="mt-1 text-sm">No {level.toLowerCase()} risk items returned.</p>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </article>
-              ))}
-            </div>
-          )}
-          {pestDiseaseRisk &&
-            pestDiseaseRisk.pests.High.length + pestDiseaseRisk.pests.Moderate.length +
-              pestDiseaseRisk.pests.Low.length + pestDiseaseRisk.diseases.High.length +
-              pestDiseaseRisk.diseases.Moderate.length + pestDiseaseRisk.diseases.Low.length === 0 && (
-              <p className="mt-4 text-sm text-gray-600">
-                The API returned no pest or disease risk items for this plot.
-              </p>
-            )}
-        </section>
 
         {/* Map and Status Section */}
         <section className="grid grid-cols-1 lg:grid-cols-3 gap-6">

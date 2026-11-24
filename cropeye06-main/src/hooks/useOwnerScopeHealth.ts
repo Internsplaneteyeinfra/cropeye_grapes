@@ -1,7 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { getCache, setCache } from "../utils/cache";
 import { fetchSoilMoistureForPlot, moistureBandForCrop, type SoilMoistureParsed } from "../utils/soilMoistureApi";
-import { buildPlotAlerts, type OwnerAlert } from "../utils/ownerAlerts";
+import {
+  ALERT_LEVEL_ORDER,
+  buildPlotAlerts,
+  type OwnerAlert,
+} from "../utils/ownerAlerts";
 import type { OwnerPlotRecord } from "../utils/ownerPortfolio";
 import { loadIndices, type IndexPoint, type OwnerRisk } from "./useOwnerPlotInsights";
 
@@ -130,6 +134,38 @@ export function useOwnerScopeHealth(
     return map;
   }, [plots, readings, selected.key, selected.risk]);
 
+  /**
+   * Alerts across every plot in scope (All plots mode).
+   * Uses agroStats immediately; satellite/soil fill in as readings load.
+   */
+  const allPlotAlerts = useMemo(() => {
+    const out: OwnerAlert[] = [];
+    plots.forEach((plot) => {
+      const r = readings[plot.plotId];
+      const alerts = buildPlotAlerts({
+        plot,
+        scopePlots: plots,
+        indices: r?.indices ?? null,
+        moisture: r?.moisture ?? null,
+        band,
+        risk: plot.key === selected.key ? selected.risk : null,
+      });
+      alerts.forEach((alert) => {
+        // Portfolio list: skip "good" noise unless there are few plots.
+        if (alert.level === "good" && plots.length > 3) return;
+        out.push({
+          ...alert,
+          id: `${plot.key}::${alert.id}`,
+          title: alert.title,
+          detail: `${plot.plotLabel} · ${plot.farmerName} — ${alert.detail}`,
+        });
+      });
+    });
+    return out
+      .sort((a, b) => ALERT_LEVEL_ORDER[a.level] - ALERT_LEVEL_ORDER[b.level])
+      .slice(0, 80);
+  }, [plots, readings, selected.key, selected.risk]);
+
   /** Latest satellite reading date per plotId, for every plot loaded so far. */
   const satelliteDates = useMemo(() => {
     const map = new Map<string, string | null>();
@@ -139,5 +175,102 @@ export function useOwnerScopeHealth(
     return map;
   }, [readings]);
 
-  return { health, satelliteDates, loading: pending > 0, pending };
+  /**
+   * Mean NDVI / NDMI / NDWI / NDRE by date across plots in the current scope.
+   * Used when no single plot is selected (portfolio / AVG vegetation chart).
+   */
+  const averageIndexSeries = useMemo(() => {
+    const byDate = new Map<
+      string,
+      {
+        growth: number[];
+        stress: number[];
+        water: number[];
+        moisture: number[];
+      }
+    >();
+    let plotsWithIndices = 0;
+    for (const plot of plots) {
+      const series = readings[plot.plotId]?.indices;
+      if (!series?.length) continue;
+      plotsWithIndices += 1;
+      for (const point of series) {
+        if (!point?.date) continue;
+        const bucket = byDate.get(point.date) ?? {
+          growth: [],
+          stress: [],
+          water: [],
+          moisture: [],
+        };
+        if (point.growth != null && Number.isFinite(point.growth)) bucket.growth.push(point.growth);
+        if (point.stress != null && Number.isFinite(point.stress)) bucket.stress.push(point.stress);
+        if (point.water != null && Number.isFinite(point.water)) bucket.water.push(point.water);
+        if (point.moisture != null && Number.isFinite(point.moisture)) {
+          bucket.moisture.push(point.moisture);
+        }
+        byDate.set(point.date, bucket);
+      }
+    }
+    const mean = (vals: number[]) =>
+      vals.length ? vals.reduce((s, v) => s + v, 0) / vals.length : null;
+    const series: IndexPoint[] = [...byDate.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([date, bucket]) => ({
+        date,
+        growth: mean(bucket.growth),
+        stress: mean(bucket.stress),
+        water: mean(bucket.water),
+        moisture: mean(bucket.moisture),
+      }));
+    return { series, plotsWithIndices };
+  }, [plots, readings]);
+
+  /**
+   * Mean soil moisture (%) by day across plots in scope.
+   * Used when no single plot is selected (all-farmers / AVG view).
+   */
+  const averageMoisture = useMemo(() => {
+    const currents: number[] = [];
+    const byDay = new Map<string, number[]>();
+    let plotsWithMoisture = 0;
+    for (const plot of plots) {
+      const moisture = readings[plot.plotId]?.moisture;
+      if (!moisture || !Number.isFinite(moisture.currentMoisture)) continue;
+      plotsWithMoisture += 1;
+      currents.push(moisture.currentMoisture);
+      for (const day of moisture.stack ?? []) {
+        const key = String(day.day || "").trim();
+        const value = Number(day.soil_moisture);
+        if (!key || !Number.isFinite(value)) continue;
+        const bucket = byDay.get(key) ?? [];
+        bucket.push(value);
+        byDay.set(key, bucket);
+      }
+    }
+    const mean = (vals: number[]) =>
+      vals.length ? vals.reduce((s, v) => s + v, 0) / vals.length : null;
+    const currentMoisture = mean(currents);
+    const stack = [...byDay.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([day, vals]) => ({
+        day,
+        soil_moisture: mean(vals) ?? 0,
+      }))
+      .filter((d) => Number.isFinite(d.soil_moisture));
+    return {
+      currentMoisture,
+      stack,
+      plotsWithMoisture,
+    };
+  }, [plots, readings]);
+
+  return {
+    health,
+    allPlotAlerts,
+    satelliteDates,
+    averageIndexSeries,
+    averageMoisture,
+    loading: pending > 0,
+    pending,
+  };
 }

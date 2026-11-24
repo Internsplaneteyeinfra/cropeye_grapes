@@ -199,30 +199,48 @@ export async function fetchGrapesEventsBundle(
 
 export function collectPlotApiIds(profile: any, plotId: string): string[] {
   const ids = new Set<string>();
-  if (plotId?.trim()) ids.add(plotId.trim());
+  const add = (value: unknown) => {
+    const raw = String(value ?? "").trim();
+    if (!raw) return;
+    ids.add(raw);
+    if (raw.includes("_")) ids.add(raw.replace(/_/g, "/"));
+    if (raw.includes("/")) ids.add(raw.replace(/\//g, "_"));
+  };
+  if (plotId?.trim()) add(plotId);
 
   const plots = profile?.plots;
   if (!Array.isArray(plots)) return [...ids];
 
+  const target = normalizePlotIdKey(plotId);
   for (const p of plots) {
-    const gatPlot =
-      p.gat_number && p.plot_number ? `${p.gat_number}_${p.plot_number}` : null;
-    const farmFastapi = p.farms?.[0]?.fastapi_plot_id;
+    const farm = p?.farms?.[0];
+    const gat =
+      p?.gat_number != null && p?.plot_number != null
+        ? `${p.gat_number}_${p.plot_number}`
+        : farm?.gat_number != null && farm?.plot_number != null
+          ? `${farm.gat_number}_${farm.plot_number}`
+          : null;
+    const farmFastapi = farm?.fastapi_plot_id;
+    const candidates = [
+      p?.fastapi_plot_id,
+      farmFastapi,
+      gat,
+      gat?.replace(/_/g, "/"),
+      p?.plot_name,
+      farm?.plot_name,
+      p?.farm_uid,
+      farm?.farm_uid,
+      p?.id,
+      p?.plot_id,
+      farm?.id,
+    ]
+      .map((v) => (v == null ? "" : String(v).trim()))
+      .filter(Boolean);
     const matches =
-      p.fastapi_plot_id === plotId ||
-      gatPlot === plotId ||
-      p.plot_name === plotId ||
-      String(p.id) === plotId ||
-      String(p.plot_id ?? "") === plotId ||
-      String(farmFastapi ?? "") === plotId ||
-      String(p.farms?.[0]?.id ?? "") === plotId;
+      !target ||
+      candidates.some((c) => normalizePlotIdKey(c) === target);
     if (!matches) continue;
-    if (p.fastapi_plot_id) ids.add(String(p.fastapi_plot_id));
-    if (gatPlot) ids.add(gatPlot);
-    if (p.plot_name) ids.add(String(p.plot_name));
-    if (p.id != null) ids.add(String(p.id));
-    if (p.plot_id != null) ids.add(String(p.plot_id));
-    if (farmFastapi) ids.add(String(farmFastapi));
+    candidates.forEach(add);
   }
 
   return [...ids];
@@ -232,20 +250,29 @@ export function findPlotInFarmerProfile(profile: any, plotId: string): any | nul
   const plots = profile?.plots;
   if (!Array.isArray(plots) || !plotId?.trim()) return null;
 
-  const target = plotId.trim();
+  const target = normalizePlotIdKey(plotId);
   return (
     plots.find((p: any) => {
+      const farm = p?.farms?.[0];
       const gatPlot =
-        p.gat_number && p.plot_number ? `${p.gat_number}_${p.plot_number}` : null;
-      const farmFastapi = p.farms?.[0]?.fastapi_plot_id;
-      return (
-        p.fastapi_plot_id === target ||
-        farmFastapi === target ||
-        String(farmFastapi ?? "") === target ||
-        gatPlot === target ||
-        p.plot_name === target ||
-        String(p.id) === target ||
-        String(p.plot_id ?? "") === target
+        p?.gat_number != null && p?.plot_number != null
+          ? `${p.gat_number}_${p.plot_number}`
+          : farm?.gat_number != null && farm?.plot_number != null
+            ? `${farm.gat_number}_${farm.plot_number}`
+            : null;
+      const candidates = [
+        p?.fastapi_plot_id,
+        farm?.fastapi_plot_id,
+        gatPlot,
+        gatPlot?.replace(/_/g, "/"),
+        p?.plot_name,
+        farm?.plot_name,
+        p?.id,
+        p?.plot_id,
+        farm?.id,
+      ];
+      return candidates.some(
+        (c) => c != null && normalizePlotIdKey(c) === target,
       );
     }) ?? null
   );
@@ -773,6 +800,98 @@ export async function fetchDashboardSoilMetrics(
   });
 }
 
+function normalizePlotIdKey(value: unknown): string {
+  return String(value ?? "")
+    .trim()
+    .replace(/\s+/g, "")
+    .replace(/\//g, "_")
+    .toLowerCase();
+}
+
+function agroRowIdentityKeys(row: any): string[] {
+  if (!row || typeof row !== "object") return [];
+  const gatPlot =
+    row.gat_number != null && row.plot_number != null
+      ? `${row.gat_number}_${row.plot_number}`
+      : null;
+  const keys = [
+    row.plot_id,
+    row.fastapi_plot_id,
+    row.plot_name,
+    row.id,
+    row.name,
+    gatPlot,
+  ]
+    .map((value) => String(value ?? "").trim())
+    .filter(Boolean);
+  const out = new Set<string>();
+  for (const key of keys) {
+    out.add(normalizePlotIdKey(key));
+    out.add(normalizePlotIdKey(key.replace(/\//g, "_")));
+    out.add(normalizePlotIdKey(key.replace(/_/g, "/")));
+  }
+  return [...out].filter(Boolean);
+}
+
+/**
+ * Flatten GET /plots/agroStats into plot rows with geometry preserved.
+ * Used by Manager Total-plots map + AVG cards so FeatureCollection polygons are not lost.
+ */
+export function flattenAgroStatsRows(allPlotsData: any): any[] {
+  if (!allPlotsData) return [];
+
+  if (
+    allPlotsData.type === "FeatureCollection" &&
+    Array.isArray(allPlotsData.features)
+  ) {
+    return allPlotsData.features
+      .map((feature: any) => {
+        if (!feature?.properties || typeof feature.properties !== "object") {
+          return null;
+        }
+        return {
+          ...feature.properties,
+          geometry: feature.geometry ?? feature.properties.geometry,
+          boundary: feature.properties.boundary ?? feature.geometry,
+        };
+      })
+      .filter(Boolean);
+  }
+
+  if (Array.isArray(allPlotsData)) {
+    return allPlotsData.filter((row) => row && typeof row === "object");
+  }
+
+  if (typeof allPlotsData !== "object") return [];
+
+  const nestedKeys = ["data", "plots", "results", "features"];
+  for (const key of nestedKeys) {
+    const nested = allPlotsData[key];
+    if (nested && nested !== allPlotsData) {
+      const rows = flattenAgroStatsRows(nested);
+      if (rows.length > 0) return rows;
+    }
+  }
+
+  // Object keyed by plot id
+  const rows: any[] = [];
+  for (const [key, value] of Object.entries(allPlotsData)) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+    if (
+      "type" in (value as object) &&
+      (value as any).type === "FeatureCollection"
+    ) {
+      continue;
+    }
+    rows.push({
+      ...(value as object),
+      plot_id: (value as any).plot_id ?? (value as any).plot_name ?? key,
+      fastapi_plot_id: (value as any).fastapi_plot_id ?? key,
+    });
+  }
+  return rows;
+}
+
 /** Resolve one plot row from agroStats payload (keys may be fastapi id or gat_plot). */
 export function extractAgroStatsPlotRow(
   allPlotsData: any,
@@ -780,57 +899,33 @@ export function extractAgroStatsPlotRow(
   profile: any
 ): any | null {
   if (!allPlotsData || !plotId) return null;
-  const ids = new Set(collectPlotApiIds(profile, plotId));
+  const ids = new Set(
+    collectPlotApiIds(profile, plotId).map(normalizePlotIdKey).filter(Boolean),
+  );
 
   const rowMatches = (row: any): boolean =>
-    row != null &&
-    [...ids].some((id) =>
-      [row.plot_id, row.fastapi_plot_id, row.plot_name, row.id].some(
-        (candidate) => candidate != null && String(candidate).trim() === id,
-      ),
-    );
+    row != null && agroRowIdentityKeys(row).some((key) => ids.has(key));
 
-  if (
-    allPlotsData.type === "FeatureCollection" &&
-    Array.isArray(allPlotsData.features)
-  ) {
-    const feature = allPlotsData.features.find((item: any) =>
-      rowMatches(item?.properties),
-    );
-    if (feature?.properties) return feature.properties;
-  }
+  // Prefer flattened rows (FeatureCollection keeps geometry).
+  const flat = flattenAgroStatsRows(allPlotsData);
+  const fromFlat = flat.find(rowMatches);
+  if (fromFlat) return fromFlat;
 
-  if (Array.isArray(allPlotsData)) {
-    return allPlotsData.find(rowMatches) ?? null;
-  }
-
-  if (typeof allPlotsData !== "object") return null;
-
-  const normalizedIds = new Set(
-    [...ids].map((id) => id.replace(/\s/g, "").toLowerCase()),
-  );
-  for (const [key, value] of Object.entries(allPlotsData)) {
-    const normalizedKey = key.replace(/[\"\s]/g, "").toLowerCase();
-    if (
-      normalizedIds.has(normalizedKey) &&
-      value != null &&
-      typeof value === "object" &&
-      !Array.isArray(value)
-    ) {
-      return value;
+  if (typeof allPlotsData === "object" && !Array.isArray(allPlotsData)) {
+    for (const [key, value] of Object.entries(allPlotsData)) {
+      const normalizedKey = normalizePlotIdKey(key.replace(/[\"']/g, ""));
+      if (
+        ids.has(normalizedKey) &&
+        value != null &&
+        typeof value === "object" &&
+        !Array.isArray(value)
+      ) {
+        return value;
+      }
     }
   }
 
   if (rowMatches(allPlotsData)) return allPlotsData;
-
-  for (const key of ["data", "plots", "results"]) {
-    const nested = allPlotsData[key];
-    if (nested && nested !== allPlotsData) {
-      const row = extractAgroStatsPlotRow(nested, plotId, profile);
-      if (row) return row;
-    }
-  }
-
   return null;
 }
 
@@ -1034,22 +1129,41 @@ export function metricsFromAgroStatsRow(
   const row = unwrapAgroPlotRow(plotRow);
   if (!row) return {};
   const biomass = nestedStats(row.biomass);
-  const sugar = nestedStats(nestedStats(row.brix_sugar).sugar_yield);
+  const brixSugar = nestedStats(row.brix_sugar);
+  const sugar = nestedStats(brixSugar.sugar_yield);
+  const brixStats = nestedStats(brixSugar.brix ?? brixSugar.tss);
   const sugarMean = pickNumber(sugar, "mean");
   const sugarMin = pickNumber(sugar, "min");
   const sugarMax = pickNumber(sugar, "max");
+  const brixMean = pickNumber(brixStats, "mean", "brix_mean", "average", "brix");
+  const brixMin = pickNumber(brixStats, "min");
+  const brixMax = pickNumber(brixStats, "max");
   const acres =
     parsePositiveNumber(row.area_acres) ??
     parsePositiveNumber(nestedStats(row.soil).area_acres);
   const hectares = parsePositiveNumber(row.area_hectares);
+  const fieldScoreObj = nestedStats(row.field_score);
+  const fieldScore =
+    (typeof row.field_score === "number" && Number.isFinite(row.field_score)
+      ? row.field_score
+      : null) ??
+    pickNumber(fieldScoreObj, "average", "mean", "value") ??
+    pickNumber(row, "overall_health", "health_score");
+
   return {
     area: acres ?? (hectares != null ? hectares * HECTARES_PER_ACRE : null),
     // Mean only — agroStats min/max are a different scale than yield-estimation T/acre.
     biomass: pickNumber(biomass, "mean"),
+    biomassMin: pickNumber(biomass, "min"),
+    biomassMax: pickNumber(biomass, "max"),
     totalBiomass: pickNumber(biomass, "total"),
     sugarYieldMean: sugarMean != null && sugarMean > 0 ? sugarMean : null,
     sugarYieldMin: sugarMin != null && sugarMin > 0 ? sugarMin : null,
     sugarYieldMax: sugarMax != null && sugarMax > 0 ? sugarMax : null,
+    brix: brixMean != null && brixMean > 0 ? brixMean : null,
+    brixMin: brixMin != null && brixMin > 0 ? brixMin : null,
+    brixMax: brixMax != null && brixMax > 0 ? brixMax : null,
+    fieldScore: fieldScore != null ? Number(fieldScore.toFixed(1)) : null,
     growthStage: pickString(row, "current_growth_stage", "growth_stage"),
     daysToHarvest: pickNumber(row, "days_to_harvest"),
   };
@@ -1090,28 +1204,37 @@ function mostCommonString(values: Array<string | null | undefined>): string | nu
 
 /**
  * Average /plots/agroStats across a FO or farmer plot list.
- * Field area is a total (sum); yield, biomass, and days are means.
+ * Field area is a total (sum); yield, biomass, brix, and days are means.
  */
 export function averageAgroStatsForPlots(
   agroPayload: unknown,
   plotIds: string[],
+  profile: any = null,
 ): ReturnType<typeof emptyGrapesDashboardMetrics> {
   const ids = [...new Set(plotIds.map((id) => String(id || "").trim()).filter(Boolean))];
   const mapped = ids.map((id) =>
-    metricsFromAgroStatsRow(extractAgroStatsPlotRow(agroPayload, id, null)),
+    metricsFromAgroStatsRow(extractAgroStatsPlotRow(agroPayload, id, profile)),
   );
   const yieldMean = meanNumber(mapped.map((row) => row.sugarYieldMean ?? null));
   const area = sumNumber(mapped.map((row) => row.area ?? null));
   const biomassMean = meanNumber(mapped.map((row) => row.biomass ?? null));
+  const brixMean = meanNumber(mapped.map((row) => row.brix ?? null));
+  const fieldScoreMean = meanNumber(mapped.map((row) => row.fieldScore ?? null));
   return {
     ...emptyGrapesDashboardMetrics(),
     area: area != null ? Number(area.toFixed(2)) : null,
     biomass: biomassMean != null ? Number(biomassMean.toFixed(2)) : null,
+    biomassMin: meanNumber(mapped.map((row) => row.biomassMin ?? null)),
+    biomassMax: meanNumber(mapped.map((row) => row.biomassMax ?? null)),
     totalBiomass: sumNumber(mapped.map((row) => row.totalBiomass ?? null)),
     sugarYieldMean: yieldMean != null ? Number(yieldMean.toFixed(2)) : null,
     actualYield: yieldMean != null ? Number(yieldMean.toFixed(2)) : null,
     sugarYieldMin: meanNumber(mapped.map((row) => row.sugarYieldMin ?? null)),
     sugarYieldMax: meanNumber(mapped.map((row) => row.sugarYieldMax ?? null)),
+    brix: brixMean != null ? Number(brixMean.toFixed(2)) : null,
+    brixMin: meanNumber(mapped.map((row) => row.brixMin ?? null)),
+    brixMax: meanNumber(mapped.map((row) => row.brixMax ?? null)),
+    fieldScore: fieldScoreMean != null ? Number(fieldScoreMean.toFixed(1)) : null,
     daysToHarvest: meanNumber(mapped.map((row) => row.daysToHarvest ?? null)),
     growthStage: mostCommonString(mapped.map((row) => row.growthStage ?? null)),
     stressCount: null,
@@ -1172,13 +1295,19 @@ export async function fetchYieldAveragesForPlots(
 
 /**
  * FO / all-farmers card metrics: agroStats + averaged yield-estimation +
- * averaged SEF /analyze field_score.
+ * averaged SEF /analyze field_score, then overlay GET /grapes/summary
+ * biomass + expected_yield averages (Railway Events).
+ *
+ * `onPartial` is called with fast agro/yield metrics before summary finishes
+ * (summary can take 1–3 min on cold start).
  */
 export async function fetchGrapesScopeDashboardData(
   plotIds: string[],
   eventsBaseUrl: string,
   cache: DashboardSoilCache,
   fetchImpl: typeof fetch = fetch,
+  profile: any = null,
+  onPartial?: (metrics: ReturnType<typeof emptyGrapesDashboardMetrics>) => void,
 ): Promise<{ metrics: ReturnType<typeof emptyGrapesDashboardMetrics> }> {
   const ids = [...new Set(plotIds.map((id) => String(id || "").trim()).filter(Boolean))];
   const endDate = getLocalDateIso();
@@ -1187,18 +1316,43 @@ export async function fetchGrapesScopeDashboardData(
     fetchYieldAveragesForPlots(eventsBaseUrl, ids, fetchImpl),
     fetchFieldScoreAveragesForPlots(ids, 20_000, fetchImpl),
   ]);
+  const fast = mergeDashboardMetrics(
+    averageAgroStatsForPlots(agroPayload, ids, profile),
+    yieldAvg,
+    fieldScoreAvg,
+  );
+  onPartial?.(fast);
+
+  const grapesSummary = await fetchGrapesSummary(
+    eventsBaseUrl,
+    "",
+    fetchImpl,
+    GRAPES_SUMMARY_PORTFOLIO_TIMEOUT_MS,
+  );
   return {
-    metrics: mergeDashboardMetrics(
-      averageAgroStatsForPlots(agroPayload, ids),
-      yieldAvg,
-      fieldScoreAvg,
-    ),
+    metrics: mergeDashboardMetrics(fast, metricsFromGrapesSummary(grapesSummary)),
   };
+}
+
+/** Dominant label from `{ "Beginning Veraison": 28, "Fruit Set": 1, ... }`. */
+function dominantGrowthStage(summary: unknown): string | null {
+  if (!summary || typeof summary !== "object" || Array.isArray(summary)) return null;
+  let best: string | null = null;
+  let bestCount = -1;
+  for (const [name, count] of Object.entries(summary as Record<string, unknown>)) {
+    const n = typeof count === "number" ? count : Number(count);
+    if (!Number.isFinite(n) || n <= bestCount) continue;
+    bestCount = n;
+    best = name;
+  }
+  return best;
 }
 
 /**
  * Map GET/POST /grapes/summary when the route exists.
  * Missing keys stay unset so other sources can fill them.
+ * Live Railway portfolio shape:
+ * `{ area:{total_acres}, expected_yield:{average,unit:"kg"}, biomass:{average}, cci:{average}, field_score (number or {average}), … }`
  */
 export function metricsFromGrapesSummary(
   payload: unknown,
@@ -1209,36 +1363,116 @@ export function metricsFromGrapesSummary(
     root.summary && typeof root.summary === "object" && !Array.isArray(root.summary)
       ? (root.summary as Record<string, unknown>)
       : root;
+  const areaObj = nestedStats(nested.area);
   const biomass = nestedStats(nested.biomass);
+  const yieldObj = nestedStats(nested.expected_yield);
+  const cciObj = nestedStats(nested.cci);
+  const brixObj = nestedStats(nested.brix);
+  const stressObj = nestedStats(nested.stress);
+
   const acres =
     parsePositiveNumber(nested.total_field_area) ??
     parsePositiveNumber(nested.field_area) ??
     parsePositiveNumber(nested.area_acres) ??
-    parsePositiveNumber(nested.area);
-  const hectares = parsePositiveNumber(nested.area_hectares);
-  const yieldValue =
+    parsePositiveNumber(areaObj.total_acres) ??
+    parsePositiveNumber(areaObj.average_acres) ??
+    (typeof nested.area === "number" ? parsePositiveNumber(nested.area) : null);
+  const hectares =
+    parsePositiveNumber(nested.area_hectares) ??
+    parsePositiveNumber(areaObj.total_hectares) ??
+    parsePositiveNumber(areaObj.average_hectares);
+  const avgAcres =
+    parsePositiveNumber(areaObj.average_acres) ??
+    (acres != null && parsePositiveNumber(nested.total_plots)
+      ? acres / Number(nested.total_plots)
+      : null);
+
+  // Yield: prefer T/acre keys; live portfolio uses kg (per-plot average).
+  let yieldValue =
     pickNumber(
       nested,
       "expected_yield_ton_per_acre",
       "expected_yield_ton_per_ha",
-      "expected_yield",
       "avg_expected_yield",
-      "yield",
-    ) ?? pickNumber(nestedStats(nested.expected_yield), "mean", "value");
+    ) ?? pickNumber(yieldObj, "mean", "value");
+  if (yieldValue == null) {
+    const raw =
+      pickNumber(yieldObj, "average") ??
+      pickNumber(nested, "expected_yield", "yield");
+    const unit = String(yieldObj.unit ?? nested.yield_unit ?? "").toLowerCase();
+    if (raw != null && (unit === "kg" || (unit === "" && raw > 100))) {
+      const tons = raw / 1000;
+      yieldValue =
+        avgAcres != null && avgAcres > 0
+          ? Number((tons / avgAcres).toFixed(2))
+          : Number(tons.toFixed(2));
+    } else if (raw != null) {
+      yieldValue = raw;
+    }
+  }
+
+  // Biomass: show API average as-is (e.g. 39.38) — do not convert units.
+  const biomassValue =
+    pickNumber(nested, "avg_biomass", "average_biomass", "underground_biomass_tons") ??
+    pickNumber(biomass, "average", "mean", "value");
+
+  // field_score may be a bare number (72.57) or `{ average, … }` like brix/biomass.
+  // Live payloads sometimes use camelCase or nest under health / field_health.
+  const fieldScoreObj = nestedStats(
+    nested.field_score ?? nested.fieldScore ?? nested.field_health ?? nested.health,
+  );
+  const fieldScore =
+    (typeof nested.field_score === "number" && Number.isFinite(nested.field_score)
+      ? nested.field_score
+      : null) ??
+    (typeof nested.fieldScore === "number" && Number.isFinite(nested.fieldScore)
+      ? nested.fieldScore
+      : null) ??
+    pickNumber(fieldScoreObj, "average", "mean", "value", "score") ??
+    pickNumber(
+      nested,
+      "overall_health",
+      "health_score",
+      "avg_field_score",
+      "average_field_score",
+    );
+
+  // Prefer nested `{ average }` (live portfolio). Avoid bare `ndvi` at root — that is a
+  // different signal and was leaving CCI blank / wrong when summary used cci:{average}.
   const cci =
-    pickNumber(nested, "cci", "crop_condition_index", "cropConditionIndex", "ndvi") ??
-    pickNumber(nestedStats(nested.cci), "mean", "value");
+    pickNumber(cciObj, "average", "mean", "value") ??
+    pickNumber(
+      nested,
+      "cci",
+      "crop_condition_index",
+      "cropConditionIndex",
+      "avg_cci",
+      "average_cci",
+    );
   const stressDays =
     pickNumber(nested, "stress_total_days", "total_days", "stress_days") ??
-    pickNumber(nestedStats(nested.stress), "total_days", "days");
+    pickNumber(stressObj, "total_days", "days");
   const stressCount =
     pickNumber(nested, "stress_events", "stress_count", "total_events") ??
-    pickNumber(nestedStats(nested.stress), "total_events", "count");
+    pickNumber(stressObj, "total_events", "count", "average_events_per_plot");
+
+  const growthStage =
+    pickString(
+      nested,
+      "average_crop_stage",
+      "avg_crop_stage",
+      "crop_stage",
+      "current_growth_stage",
+      "crop_status",
+    ) ?? dominantGrowthStage(nested.growth_stage_summary);
+
+  const brix =
+    pickNumber(nested, "brix", "avg_brix", "average_brix") ??
+    pickNumber(brixObj, "average", "mean", "value");
+
   return {
     area: acres ?? (hectares != null ? hectares * HECTARES_PER_ACRE : null),
-    biomass:
-      pickNumber(nested, "avg_biomass", "average_biomass", "underground_biomass_tons") ??
-      pickNumber(biomass, "mean", "average"),
+    biomass: biomassValue != null ? Number(biomassValue.toFixed(2)) : null,
     biomassMin: pickNumber(nested, "biomass_min") ?? pickNumber(biomass, "min"),
     biomassMax: pickNumber(nested, "biomass_max") ?? pickNumber(biomass, "max"),
     totalBiomass:
@@ -1246,57 +1480,138 @@ export function metricsFromGrapesSummary(
       pickNumber(biomass, "total"),
     sugarYieldMean: yieldValue,
     actualYield: yieldValue,
-    fieldScore: pickNumber(nested, "field_score", "overall_health", "health_score"),
+    brix,
+    fieldScore: fieldScore != null ? Number(fieldScore.toFixed(1)) : null,
     cci,
     stressTotalDays: stressDays,
     stressCount,
-    growthStage: pickString(
-      nested,
-      "average_crop_stage",
-      "avg_crop_stage",
-      "crop_stage",
-      "current_growth_stage",
-      "crop_status",
-    ),
+    growthStage,
   };
 }
 
-/** Prefer /grapes/summary; 404 means the route is not deployed yet. */
+const GRAPES_SUMMARY_MISSING_KEY = "grapesSummaryMissingUntil";
+/** Skip retries for a few minutes after a confirmed 404 — not forever (route may redeploy). */
+const GRAPES_SUMMARY_MISSING_TTL_MS = 5 * 60 * 1000;
+
+function grapesSummaryTemporarilyMissing(base: string): boolean {
+  try {
+    const until = Number(sessionStorage.getItem(`${GRAPES_SUMMARY_MISSING_KEY}:${base}`) || 0);
+    return Number.isFinite(until) && until > Date.now();
+  } catch {
+    return false;
+  }
+}
+
+function markGrapesSummaryMissing(base: string): void {
+  try {
+    sessionStorage.setItem(
+      `${GRAPES_SUMMARY_MISSING_KEY}:${base}`,
+      String(Date.now() + GRAPES_SUMMARY_MISSING_TTL_MS),
+    );
+  } catch {
+    /* private mode */
+  }
+}
+
+const GRAPES_SUMMARY_CACHE_KEY = "grapesSummary_portfolio_v1";
+const GRAPES_SUMMARY_CACHE_TTL_MS = 30 * 60 * 1000;
+/** Live portfolio GET often takes 1–3 minutes on Railway cold start. */
+export const GRAPES_SUMMARY_PORTFOLIO_TIMEOUT_MS = 180_000;
+
+/**
+ * GET/POST https://cropeye-grapes-events-production.up.railway.app/grapes/summary
+ * Bare GET = industry portfolio averages (slow). Optional `plot_name` tried when provided.
+ */
 export async function fetchGrapesSummary(
   baseUrl: string,
   plotName: string,
   fetchImpl: typeof fetch = fetch,
-  timeoutMs: number = 8_000,
+  timeoutMs: number = GRAPES_SUMMARY_PORTFOLIO_TIMEOUT_MS,
 ): Promise<unknown | null> {
   const base = baseUrl.replace(/\/+$/, "");
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const getRes = await fetchImpl(
-      `${base}/grapes/summary?plot_name=${encodeURIComponent(plotName)}`,
-      { method: "GET", headers: { Accept: "application/json" }, signal: controller.signal },
-    );
-    if (getRes.ok) return getRes.json();
-    // Route is not deployed (404). Do not POST the same missing path.
-    if (getRes.status === 404) return null;
-    if (getRes.status !== 405) return null;
-  } catch {
-    /* try POST */
-  } finally {
-    clearTimeout(timer);
+  if (grapesSummaryTemporarilyMissing(base)) return null;
+
+  const isPortfolio = !plotName;
+  if (isPortfolio) {
+    try {
+      const cached = sessionStorage.getItem(GRAPES_SUMMARY_CACHE_KEY);
+      if (cached) {
+        const parsed = JSON.parse(cached) as { at: number; data: unknown };
+        if (
+          parsed?.at &&
+          Date.now() - parsed.at < GRAPES_SUMMARY_CACHE_TTL_MS &&
+          parsed.data
+        ) {
+          return parsed.data;
+        }
+      }
+    } catch {
+      /* ignore */
+    }
   }
 
+  // Portfolio: bare GET only. Per-plot: try plot_name first (do not fall back to portfolio).
+  const getCandidates = isPortfolio
+    ? [`${base}/grapes/summary`]
+    : [`${base}/grapes/summary?plot_name=${encodeURIComponent(plotName)}`];
+
+  for (const url of getCandidates) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const getRes = await fetchImpl(url, {
+        method: "GET",
+        headers: { Accept: "application/json" },
+        signal: controller.signal,
+      });
+      if (getRes.ok) {
+        const json = await getRes.json();
+        if (isPortfolio) {
+          try {
+            sessionStorage.setItem(
+              GRAPES_SUMMARY_CACHE_KEY,
+              JSON.stringify({ at: Date.now(), data: json }),
+            );
+          } catch {
+            /* ignore */
+          }
+        }
+        return json;
+      }
+      // Only mark the portfolio route missing on portfolio 404 — a per-plot
+      // `?plot_name=` 404 must not block industry averages (incl. field_score).
+      if (getRes.status === 404) {
+        if (isPortfolio) markGrapesSummaryMissing(base);
+        return null;
+      }
+      if (getRes.status === 405) break;
+    } catch {
+      /* try next candidate / POST */
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  if (!plotName) return null;
+
   try {
-    return await postGrapesPlotEndpoint(baseUrl, "/grapes/summary", plotName, fetchImpl, timeoutMs);
+    return await postGrapesPlotEndpoint(
+      baseUrl,
+      "/grapes/summary",
+      plotName,
+      fetchImpl,
+      Math.min(timeoutMs, 20_000),
+    );
   } catch {
+    // Per-plot POST miss — do not mark portfolio /grapes/summary as missing.
     return null;
   }
 }
 
 /**
- * Manager dashboard card merge order:
+ * Manager / Owner dashboard card merge order:
  * agroStats (area / yield fallback) → yield-estimation bundle → SEF/NDVI/stress → /grapes/summary.
- * Later sources win when they actually have a value. `/grapes/summary` is optional (often 404).
+ * Later sources win when they actually have a value.
  */
 export function mergeManagerDashboardCardMetrics(args: {
   agroRow?: unknown;
@@ -1575,8 +1890,9 @@ export async function fetchGrapesPlotDashboardData(
   };
 
   const fetchSummary = async (): Promise<unknown | null> => {
+    // Per-plot only — do not apply industry portfolio averages to a single plot.
     for (const id of plotIds) {
-      const summary = await fetchGrapesSummary(eventsBaseUrl, id, fetch, 8_000);
+      const summary = await fetchGrapesSummary(eventsBaseUrl, id, fetch, 20_000);
       if (summary) return summary;
     }
     return null;

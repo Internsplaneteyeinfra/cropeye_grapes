@@ -1100,7 +1100,6 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
                 label="Berry Development"
                 industry={portfolio.industryName}
                 variant="highlight"
-                className="col-span-2"
                 minHeight="min-h-[120px]"
                 icon={<Grape className="h-4 w-4" />}
                 hint={

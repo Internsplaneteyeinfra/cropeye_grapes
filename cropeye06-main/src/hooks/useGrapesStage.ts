@@ -33,7 +33,7 @@ export type GrapesStagesResponse = {
 
 const CACHE_MS = 30 * 60 * 1000;
 const cacheKey = (plot: string) =>
-  `grapesStages_v4_${plot}_${new Date().toISOString().slice(0, 10)}`;
+  `grapesStages_v5_${plot}_${new Date().toISOString().slice(0, 10)}`;
 
 /** Call after pruning dates change so the stage is recomputed. */
 export function clearGrapesStagesCache(plotId: string) {
@@ -65,12 +65,23 @@ async function requestGrapesStages(plot: string): Promise<GrapesStagesResponse> 
   const timer = setTimeout(() => controller.abort(), STAGES_TIMEOUT_MS);
   try {
     // /grapes/stages can hold stale pruning dates; /grapes-schedule has the latest saved ones.
+    // Try plot-id aliases (gat_plot vs gat/plot) — owner portfolio ids often differ.
+    const scheduleIds = [
+      plot,
+      plot.includes("_") ? plot.replace(/_/g, "/") : "",
+      plot.includes("/") ? plot.replace(/\//g, "_") : "",
+    ].filter((id, i, arr) => id && arr.indexOf(id) === i);
+
     try {
-      const sRes = await fetch(`${base}/grapes-schedule/${encodeURIComponent(plot)}`, {
-        headers: { Accept: "application/json" },
-        signal: controller.signal,
-      });
-      if (sRes.ok) {
+      for (const scheduleId of scheduleIds) {
+        const sRes = await fetch(
+          `${base}/grapes-schedule/${encodeURIComponent(scheduleId)}`,
+          {
+            headers: { Accept: "application/json" },
+            signal: controller.signal,
+          },
+        );
+        if (!sRes.ok) continue;
         const s = await sRes.json();
         if (typeof s?.foundation_pruning_date === "string" && s.foundation_pruning_date) {
           const foundation = s.foundation_pruning_date.slice(0, 10);
@@ -82,6 +93,7 @@ async function requestGrapesStages(plot: string): Promise<GrapesStagesResponse> 
           savedFruit = fruit;
           qs.set("fruit_pruning_date", fruit);
         }
+        if (savedFoundation || savedFruit) break;
       }
     } catch (err) {
       if ((err as { name?: string })?.name === "AbortError") throw err;
@@ -94,8 +106,18 @@ async function requestGrapesStages(plot: string): Promise<GrapesStagesResponse> 
     });
     if (!res.ok) throw new Error(`grapes/stages ${res.status}`);
     const data = (await res.json()) as GrapesStagesResponse;
-    data.saved_foundation_pruning_date = savedFoundation;
-    data.saved_fruit_pruning_date = savedFruit;
+    // Prefer schedule-saved dates; keep any saved_* the stages payload already has.
+    const fromStagesFoundation =
+      typeof data.saved_foundation_pruning_date === "string"
+        ? data.saved_foundation_pruning_date.slice(0, 10)
+        : null;
+    const fromStagesFruit =
+      typeof data.saved_fruit_pruning_date === "string"
+        ? data.saved_fruit_pruning_date.slice(0, 10)
+        : null;
+    data.saved_foundation_pruning_date =
+      savedFoundation || fromStagesFoundation || null;
+    data.saved_fruit_pruning_date = savedFruit || fromStagesFruit || null;
     setCache(cacheKey(plot), data);
     return data;
   } finally {

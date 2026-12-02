@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import axios from "axios";
-import {
+import api, {
   getFarms,
   getOwnerTeamConnect,
   getTeamConnect,
@@ -22,6 +22,7 @@ import {
   isRealFieldOfficerId,
   normalizeGrapesStatus,
   pickArray,
+  pruningDatesFromFarmRow,
   readAgroMetrics,
   UNASSIGNED_MANAGER,
   type OwnerFarmerRecord,
@@ -30,7 +31,7 @@ import {
 
 export { displayOwnerManagerName };
 
-const HIERARCHY_CACHE_KEY = "ownerPortfolio_hierarchy_v17";
+const HIERARCHY_CACHE_KEY = "ownerPortfolio_hierarchy_v18";
 
 function indexByIds(rows: any[], keys: (row: any) => unknown[]): Map<string, any> {
   const map = new Map<string, any>();
@@ -124,16 +125,27 @@ async function applyTeamConnectVarieties(
   });
 }
 
-/** Overlay crop_variety from GET /farms/ by farm id (Farm-stored fields). */
-async function applyFarmsApiVarieties(
+/**
+ * Overlay Farm-stored fields from GET /farms/:
+ * - crop_variety (when hierarchy row is missing it)
+ * - foundation / fruit pruning dates (hierarchy often omits these even when DB has them)
+ */
+async function applyFarmsApiFields(
   plots: OwnerPlotRecord[],
 ): Promise<OwnerPlotRecord[]> {
   if (plots.length === 0) return plots;
-  const needsFarm = plots.some((p) => p.farmId != null && !p.cropVarietyCode && !p.variety);
-  if (!needsFarm) return plots;
+  const needsVariety = plots.some((p) => p.farmId != null && !p.cropVarietyCode && !p.variety);
+  const needsPruning = plots.some((p) => !p.pruningFoundationDate || !p.pruningFruitDate);
+  if (!needsVariety && !needsPruning) return plots;
 
   try {
-    const res = await getFarms();
+    // Prefer a wide page so owner-scope pruning dates are not truncated by DRF pagination.
+    let res;
+    try {
+      res = await api.get("/farms/", { params: { page_size: 2000 } });
+    } catch {
+      res = await getFarms();
+    }
     const farms = pickArray(
       res.data?.results,
       res.data?.farms,
@@ -143,15 +155,43 @@ async function applyFarmsApiVarieties(
     if (farms.length === 0) return plots;
 
     const byFarmId = indexByIds(farms, (farm) => [farm.id, farm.farm_id]);
+    const byPlotId = indexByIds(farms, (farm) => {
+      const gat = farm?.gat_number ?? farm?.Group_Gat_No;
+      const num = farm?.plot_number ?? farm?.Gat_No_Id;
+      return [
+        farm?.fastapi_plot_id,
+        farm?.plot_id,
+        farm?.plot_name,
+        gat && num ? `${gat}_${num}` : null,
+        gat && num ? `${gat}/${num}` : null,
+      ];
+    });
+
     return plots.map((plot) => {
-      if (plot.cropVarietyCode || plot.variety) return plot;
-      if (plot.farmId == null) return plot;
-      const farm = byFarmId.get(String(plot.farmId));
+      const farm =
+        (plot.farmId != null ? byFarmId.get(String(plot.farmId)) : null) ??
+        (plot.plotId ? byPlotId.get(String(plot.plotId)) : null) ??
+        null;
       if (!farm) return plot;
-      return withResolvedVariety(plot, farm, null);
+
+      let next = plot;
+      if (!plot.cropVarietyCode && !plot.variety) {
+        next = withResolvedVariety(next, farm, null);
+      }
+      if (!next.pruningFoundationDate || !next.pruningFruitDate) {
+        const pruning = pruningDatesFromFarmRow(farm);
+        if (pruning.foundation || pruning.fruit) {
+          next = {
+            ...next,
+            pruningFoundationDate: next.pruningFoundationDate || pruning.foundation,
+            pruningFruitDate: next.pruningFruitDate || pruning.fruit,
+          };
+        }
+      }
+      return next;
     });
   } catch (err) {
-    console.warn("useOwnerPortfolio: /farms/ variety overlay failed", err);
+    console.warn("useOwnerPortfolio: /farms/ field overlay failed", err);
     return plots;
   }
 }
@@ -298,7 +338,7 @@ export function useOwnerPortfolio() {
     plots = buildOwnerPlotRecords(hierarchy.fieldOfficers, hierarchy.managers);
     plots = await applyTeamConnectVarieties(plots, getStoredUserIndustry().id);
     if (run !== runRef.current) return;
-    plots = await applyFarmsApiVarieties(plots);
+    plots = await applyFarmsApiFields(plots);
     if (run !== runRef.current) return;
     if (import.meta.env.DEV) {
       const byManager = new Map<string, number>();
@@ -318,7 +358,13 @@ export function useOwnerPortfolio() {
           managerId: p.managerId,
           fo: p.fieldOfficerName,
           linked: p.managerId !== UNASSIGNED_MANAGER,
+          foundation: p.pruningFoundationDate,
+          fruit: p.pruningFruitDate,
         })),
+      );
+      const withPruning = plots.filter((p) => p.pruningFoundationDate || p.pruningFruitDate).length;
+      console.info(
+        `[owner portfolio] pruning dates on ${withPruning}/${plots.length} plots (from hierarchy + /farms/)`,
       );
     }
     const realManagers = hierarchy.managers.filter((m: any) => m?.id !== UNASSIGNED_TEAM_ID);

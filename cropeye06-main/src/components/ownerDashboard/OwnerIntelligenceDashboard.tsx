@@ -48,6 +48,7 @@ import {
   plotCenter,
   displayOwnerManagerName,
   summarizePlots,
+  toIsoDay,
   UNASSIGNED_MANAGER,
   type OwnerPlotRecord,
 } from "../../utils/ownerPortfolio";
@@ -533,7 +534,19 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
     };
   }, [filtered]);
   const selectedStage = useGrapesStage(selectedPlot?.plotId || null);
-  const seasonStages = useOwnerSeasonStages(useMemo(() => unitPlots.map((p) => p.plotId), [unitPlots]));
+  const seasonStagePlotIds = useMemo(() => unitPlots.map((p) => p.plotId), [unitPlots]);
+  const seasonPruningHints = useMemo(() => {
+    const map = new Map<string, { foundation: string | null; fruit: string | null }>();
+    unitPlots.forEach((p) => {
+      if (!p.plotId) return;
+      map.set(p.plotId, {
+        foundation: toIsoDay(p.pruningFoundationDate),
+        fruit: toIsoDay(p.pruningFruitDate),
+      });
+    });
+    return map;
+  }, [unitPlots]);
+  const seasonStages = useOwnerSeasonStages(seasonStagePlotIds, seasonPruningHints);
 
   /** Berry / Brix schedule vs current season day for the selected scope. */
   const brixBerryCard = useMemo(() => {
@@ -584,10 +597,22 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
     seasonStages.loading,
   ]);
   const pruning = useMemo(() => {
+    // Prefer schedule "saved_*" dates; fall back to farm DB fields on the portfolio
+    // (filled from hierarchy and/or GET /farms/ overlay).
     const dates = new Map<string, PlotPruningDates>();
-    seasonStages.stages.forEach((s, id) =>
-      dates.set(id, { foundation: s.savedFoundationPruningDate, fruit: s.savedFruitPruningDate }),
-    );
+    filtered.forEach((p) => {
+      const stage = seasonStages.stages.get(p.plotId);
+      const foundation =
+        toIsoDay(stage?.savedFoundationPruningDate) ||
+        toIsoDay(p.pruningFoundationDate);
+      const fruit =
+        toIsoDay(stage?.savedFruitPruningDate) || toIsoDay(p.pruningFruitDate);
+      // Mark loaded once stages finished, failed, or DB already has a date —
+      // do not wait on grapes-schedule when farm dates are present.
+      if (stage || seasonStages.failed.has(p.plotId) || foundation || fruit) {
+        dates.set(p.plotId, { foundation, fruit });
+      }
+    });
     return pruningOverview(filtered, plotFarmerKey, dates, seasonStages.failed);
   }, [filtered, seasonStages.stages, seasonStages.failed]);
   /**

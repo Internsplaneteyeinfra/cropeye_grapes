@@ -403,6 +403,63 @@ function text(...values: unknown[]): string {
   return "";
 }
 
+/** Normalize farm/API date strings to YYYY-MM-DD (handles ISO datetime and DD/MM/YYYY). */
+export function toIsoDay(...values: unknown[]): string | null {
+  for (const v of values) {
+    if (v == null) continue;
+    const raw = String(v).trim();
+    if (!raw) continue;
+    const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(raw);
+    if (iso) {
+      const month = Number(iso[2]);
+      const day = Number(iso[3]);
+      if (month >= 1 && month <= 12 && day >= 1 && day <= 31) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+      continue;
+    }
+    const dmy = /^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})/.exec(raw);
+    if (dmy) {
+      const day = Number(dmy[1]);
+      const month = Number(dmy[2]);
+      const year = dmy[3];
+      if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+        return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+      }
+    }
+  }
+  return null;
+}
+
+/** Read foundation / fruit pruning dates from farm, plantation, plot, or farmer rows. */
+export function pruningDatesFromFarmRow(...rows: unknown[]): {
+  foundation: string | null;
+  fruit: string | null;
+} {
+  const foundationSources: unknown[] = [];
+  const fruitSources: unknown[] = [];
+  rows.forEach((row) => {
+    if (!row || typeof row !== "object") return;
+    const r = row as Record<string, any>;
+    const plantation =
+      r.plantation && typeof r.plantation === "object" ? r.plantation : null;
+    foundationSources.push(
+      r.foundation_pruning_date,
+      r.foundationPruningDate,
+      plantation?.foundation_pruning_date,
+      plantation?.foundationPruningDate,
+    );
+    fruitSources.push(
+      r.fruit_pruning_date,
+      r.fruitPruningDate,
+      plantation?.fruit_pruning_date,
+      plantation?.fruitPruningDate,
+    );
+  });
+  return {
+    foundation: toIsoDay(...foundationSources),
+    fruit: toIsoDay(...fruitSources),
+  };
+}
+
 /** Registration often stores places in ALL CAPS ("NASHIK"); show them as "Nashik". */
 export function toTitleCase(value: string): string {
   return value
@@ -695,18 +752,18 @@ function plotRecord(plot: any, farmer: any, ctx: PlotContext): OwnerPlotRecord {
         plantation?.soil_type,
         plot?.soil_type,
       ) || null,
-    pruningFoundationDate:
-      text(
-        firstFarm?.foundation_pruning_date,
-        plantation?.foundation_pruning_date,
-        plot?.foundation_pruning_date,
-      ) || null,
-    pruningFruitDate:
-      text(
-        firstFarm?.fruit_pruning_date,
-        plantation?.fruit_pruning_date,
-        plot?.fruit_pruning_date,
-      ) || null,
+    pruningFoundationDate: pruningDatesFromFarmRow(
+      firstFarm,
+      plantation,
+      plot,
+      farmer,
+    ).foundation,
+    pruningFruitDate: pruningDatesFromFarmRow(
+      firstFarm,
+      plantation,
+      plot,
+      farmer,
+    ).fruit,
     boundary,
     center: centerFromPlot(plot, boundary),
     hierarchyStatus: normalizeGrapesStatus(

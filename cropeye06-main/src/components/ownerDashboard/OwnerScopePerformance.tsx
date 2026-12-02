@@ -260,16 +260,14 @@ const OwnerScopePerformance: React.FC<Props> = ({ plots, scopeLabel, selectedPlo
               : `Average · ${scopeLabel}`
           }
         />
-        {vigour.loading ? (
-          <div className="flex h-[120px] flex-col items-center justify-center gap-2 text-center text-sm text-slate-500">
-            <Loader2 className="h-5 w-5 animate-spin text-emerald-600" />
-            <span>Loading canopy vigour average…</span>
-            <span className="text-[11px] text-slate-400">
-              Portfolio average can take up to ~2 minutes on first load
-            </span>
-          </div>
-        ) : vigour.data ? (
+        {vigour.data ? (
           <div className="space-y-2">
+            {vigour.loading && (
+              <p className="mb-1 flex items-center gap-1.5 text-[11px] text-slate-400">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-600" />
+                Refreshing portfolio average…
+              </p>
+            )}
             {vigourToBarRows(vigour.data).map((row) => (
               <div key={row.label} className="flex items-center gap-2 text-xs">
                 <span className="w-16 shrink-0 text-right text-slate-600">{row.label}</span>
@@ -284,6 +282,14 @@ const OwnerScopePerformance: React.FC<Props> = ({ plots, scopeLabel, selectedPlo
                 </span>
               </div>
             ))}
+          </div>
+        ) : vigour.loading ? (
+          <div className="flex h-[120px] flex-col items-center justify-center gap-2 text-center text-sm text-slate-500">
+            <Loader2 className="h-5 w-5 animate-spin text-emerald-600" />
+            <span>Loading canopy vigour average…</span>
+            <span className="text-[11px] text-slate-400">
+              Portfolio average can take up to ~2 minutes on first load
+            </span>
           </div>
         ) : (
           <p className="flex h-[120px] items-center justify-center text-center text-sm text-slate-500">

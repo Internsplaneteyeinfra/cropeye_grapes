@@ -4,10 +4,15 @@ import { getGrapesAdminBaseUrl } from "../utils/serviceUrls";
 import { grapesPlotFormBody } from "../utils/grapesEventsBundle";
 import { toBackendPlotName } from "../utils/plotName";
 import {
+  CANOPY_AVG_CACHE_KEY,
   fetchCanopyVigourAverage,
+  parseCanopyVigourAverage,
   parseCanopyVigourPixelSummary,
+  prefetchCanopyVigourAverage,
   type VigourPixelPct,
 } from "../utils/canopyVigour";
+
+export { prefetchCanopyVigourAverage };
 
 const inflight = new Map<string, Promise<unknown>>();
 
@@ -80,34 +85,44 @@ export function useCanopyVigour(plotId: string | null) {
  * GET https://cropeye-grapes-admin-production.up.railway.app/grapes/canopy-vigour/average
  */
 export function useCanopyVigourAverage(enabled = true) {
-  const [data, setData] = useState<VigourPixelPct | null>(null);
-  const [loading, setLoading] = useState(false);
+  const cachedSeed = parseCanopyVigourAverage(
+    getCache(CANOPY_AVG_CACHE_KEY, 15 * 60 * 1000),
+  );
+  const [data, setData] = useState<VigourPixelPct | null>(cachedSeed);
+  const [loading, setLoading] = useState(() => enabled && !cachedSeed);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!enabled) {
-      setData(null);
       setLoading(false);
       setError(null);
       return;
     }
     let cancelled = false;
-    setLoading(true);
-    setError(null);
-    // Endpoint often needs 45–90s (Railway cold start). Keep loading until done.
+    const seed = parseCanopyVigourAverage(
+      getCache(CANOPY_AVG_CACHE_KEY, 15 * 60 * 1000),
+    );
+    if (seed) {
+      setData(seed);
+      setLoading(false);
+      setError(null);
+    } else {
+      setLoading(true);
+      setError(null);
+    }
+    // Endpoint often needs 45–90s (Railway cold start). Keep prior bars while refreshing.
     fetchCanopyVigourAverage()
       .then((parsed) => {
         if (cancelled) return;
-        setData(parsed);
-        setError(
-          parsed
-            ? null
-            : "Canopy vigour average is unavailable right now.",
-        );
+        if (parsed) {
+          setData(parsed);
+          setError(null);
+        } else if (!seed) {
+          setError("Canopy vigour average is unavailable right now.");
+        }
       })
       .catch(() => {
-        if (!cancelled) {
-          setData(null);
+        if (!cancelled && !seed) {
           setError("Canopy vigour average is unavailable right now.");
         }
       })

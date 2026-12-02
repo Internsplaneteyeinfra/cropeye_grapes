@@ -134,6 +134,21 @@ server {
     proxy_pass https://cropeye-grapes-admin-production.up.railway.app/;
   }
 
+  # Canopy vigour portfolio average (Owner / Manager AVG charts).
+  location = /api/canopy-vigour-average {
+    proxy_http_version 1.1;
+    proxy_set_header Host cropeye-grapes-admin-production.up.railway.app;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_ssl_server_name on;
+    proxy_ssl_name cropeye-grapes-admin-production.up.railway.app;
+    proxy_connect_timeout 180s;
+    proxy_read_timeout 180s;
+    proxy_send_timeout 180s;
+    proxy_pass https://cropeye-grapes-admin-production.up.railway.app/grapes/canopy-vigour/average;
+  }
+
   # Grapes AgroStats API (same-origin) — Growth, Water Uptake, Soil Moisture, Pest layers.
   # Mirrors Vite dev proxy: /api/agroStats* -> /plots/agroStats* on cropeye-grapes-events-production.
   location /api/agroStats {

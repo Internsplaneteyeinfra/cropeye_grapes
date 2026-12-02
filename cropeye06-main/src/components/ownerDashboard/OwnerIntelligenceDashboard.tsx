@@ -67,6 +67,7 @@ import { useOwnerScopeHealth } from "../../hooks/useOwnerScopeHealth";
 import { useGrapesStage } from "../../hooks/useGrapesStage";
 import { useOwnerSeasonStages } from "../../hooks/useOwnerSeasonStages";
 import { useGrapesSummaryAverages } from "../../hooks/useGrapesSummaryAverages";
+import { prefetchCanopyVigourAverage } from "../../hooks/useCanopyVigour";
 import {
   BRIX_FROM_DAY,
   SATELLITE_STALE_DAYS,
@@ -162,6 +163,10 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
   const agroLoading = agroState === "loading";
   /** Industry AVG brix + biomass from GET /grapes/summary. */
   const grapesSummaryAvg = useGrapesSummaryAverages(true);
+  // Start the slow canopy-vigour/average fetch as soon as the owner dash mounts.
+  useEffect(() => {
+    prefetchCanopyVigourAverage();
+  }, []);
 
   const [unitKey, setUnitKey] = useState<string | null>(null);
   const [district, setDistrict] = useState<string>(ALL);

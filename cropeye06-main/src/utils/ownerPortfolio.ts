@@ -574,6 +574,8 @@ export function buildOwnerPlotRecords(fieldOfficers: any[], managers: any[]): Ow
 export type OwnerFarmerRecord = {
   key: string;
   name: string;
+  firstName: string;
+  lastName: string;
   phone: string;
   village: string;
   taluka: string;

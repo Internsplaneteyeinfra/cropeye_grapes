@@ -277,10 +277,6 @@ const OwnerAgroclimate: React.FC<Props> = ({ location, label }) => {
           <Stat label={`GDD today (base ${GDD_BASE_C}°)`} value={fmt(todayRow?.gdd, 1)} accent="text-lime-700" />
           <Stat label="Next 7 days rain" value={fmt(forecastRainTotal, 1, " mm")} accent="text-sky-700" />
         </div>
-        <p className="text-[11px] leading-snug text-slate-400">
-          Temperature, humidity, wind and rain are live readings. High/low, ET₀ and GDD are today's Open-Meteo daily
-          values and still include forecast hours.
-        </p>
       </div>
 
       {/* History */}
@@ -314,12 +310,6 @@ const OwnerAgroclimate: React.FC<Props> = ({ location, label }) => {
               />
               <Stat label="Accumulated GDD" value={fmt(period.totalGdd, 0, " °C·d")} accent="text-lime-700" />
             </div>
-            <p className="text-[11px] text-slate-400">
-              Last {range} complete days ({shortDate(pastRows[0].date)} – {shortDate(pastRows[pastRows.length - 1].date)}
-              {period.daysWithData < period.days ? `, ${period.days - period.daysWithData} days without data` : ""}). Today
-              is shown on the chart but not counted. Source: Open-Meteo daily weather. A negative Rain − ET₀ means the
-              crop lost more water than rain supplied.
-            </p>
           </>
         )}
       </div>

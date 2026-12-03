@@ -9,19 +9,37 @@ import {
 } from "react-leaflet";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
-import { Maximize2, Minimize2, X } from "lucide-react";
+import { CheckCircle2, Maximize2, Minimize2, Stethoscope, X } from "lucide-react";
 import {
   plotBoundary,
   plotCenter,
   type OwnerPlotRecord,
 } from "../../utils/ownerPortfolio";
 import type { SeasonStage } from "../../hooks/useOwnerSeasonStages";
+import type { AlertLevel, OwnerAlert } from "../../utils/ownerAlerts";
 import { monthLabel, monthOf } from "../../utils/pruningOverview";
 import { plotFarmerKey } from "./OwnerScopeSelector";
 import { fmt, fmtInt } from "./ownerDashboardUi";
 import { getGrapesAdminBaseUrl } from "../../utils/serviceUrls";
 import { getCache, mapLayerCacheMaxAgeMs, setCache } from "../../utils/cache";
 import { toBackendPlotName } from "../../utils/plotName";
+
+const ISSUE_DOT: Record<AlertLevel, string> = {
+  critical: "bg-rose-500",
+  warning: "bg-amber-500",
+  info: "bg-sky-500",
+  good: "bg-emerald-500",
+};
+
+/** Soften leftover technical jargon in map side-panel copy. */
+function friendlyIssueText(text: string): string {
+  return text
+    .replace(/\bNDVI\b/gi, "canopy vigour")
+    .replace(/\bNDMI\b/gi, "leaf water")
+    .replace(/\bNDRE\b/gi, "leaf greenness")
+    .replace(/\bgrowth index\b/gi, "canopy vigour")
+    .replace(/\bgrowth ndvi\b/gi, "canopy vigour");
+}
 
 export type MapColorMode =
   | "stage"
@@ -247,6 +265,9 @@ type Props = {
   onColorModeChange: (mode: MapColorMode) => void;
   stages: Map<string, SeasonStage>;
   stagesFailed: Set<string>;
+  /** Portfolio roll-up issues for the map side panel (ref image 2). */
+  issues?: OwnerAlert[];
+  scopeLabel?: string;
 };
 
 const OwnerPortfolioMap: React.FC<Props> = ({
@@ -257,6 +278,8 @@ const OwnerPortfolioMap: React.FC<Props> = ({
   onColorModeChange,
   stages,
   stagesFailed,
+  issues = [],
+  scopeLabel = "Grapes",
 }) => {
   const wrapRef = useRef<HTMLDivElement>(null);
   const [isFull, setIsFull] = useState(false);
@@ -306,7 +329,7 @@ const OwnerPortfolioMap: React.FC<Props> = ({
   /** Raw category key and label for one plot in the current colour mode. */
   const rawCategory = (plot: OwnerPlotRecord): { key: string; label: string } => {
     if (colorMode === "growth") {
-      if (growthTiles[plot.key]) return { key: "growth", label: "Growth (NDVI)" };
+      if (growthTiles[plot.key]) return { key: "growth", label: "Growth" };
       if (growthTilesLoading) return { key: "~loading", label: "Loading Growth…" };
       return { key: "~none", label: "No Growth tile" };
     }
@@ -552,7 +575,6 @@ const OwnerPortfolioMap: React.FC<Props> = ({
   }, [colorMode, growthTargetsKey]);
 
   const colorByKey = useMemo(() => new Map(categories.map((c) => [c.key, c.color])), [categories]);
-  const countUnit = isPruningMode(colorMode) ? "farmer" : "plot";
   const countOf = (c: Category) => (isPruningMode(colorMode) ? c.farmers : c.plots);
   const summary = categories.filter((c) => !c.key.startsWith("~")).slice(0, 3);
 
@@ -594,7 +616,7 @@ const OwnerPortfolioMap: React.FC<Props> = ({
       className={`flex w-full flex-col gap-3 lg:absolute lg:inset-0 lg:flex-row ${isFull ? "bg-white p-3" : ""}`}
     >
     {/* Explicit height: % height on MapContainer fails when parent only has min-height. */}
-    <div className="owner-portfolio-map relative h-[420px] min-h-[320px] w-full flex-1 overflow-hidden rounded-xl bg-slate-200 lg:h-full">
+    <div className="owner-portfolio-map relative h-[480px] min-h-[360px] w-full flex-1 overflow-hidden rounded-xl bg-slate-200 lg:h-full">
       <MapContainer
         center={MAHARASHTRA_CENTER}
         zoom={17}
@@ -689,49 +711,56 @@ const OwnerPortfolioMap: React.FC<Props> = ({
                   },
                 }}
               >
-                {dismissedSelectedPopup !== plot.key && (
+                {/* Click-only info card — no hover tooltip */}
+                {isSelected && dismissedSelectedPopup !== plot.key && (
                   <Tooltip
-                    key={isSelected ? "selected" : "hover"}
+                    key="selected"
                     direction="top"
                     offset={[0, -6]}
-                    permanent={isSelected}
-                    interactive={isSelected}
+                    permanent
+                    interactive
                   >
                     <div className="text-xs leading-snug">
-                      {isSelected && (
-                        <div className="mb-1 flex items-start justify-between gap-3">
-                          <div className="min-w-0 font-semibold">{plot.plotLabel}</div>
-                          <button
-                            type="button"
-                            aria-label="Close plot details"
-                            title="Close plot details"
-                            onClick={(event) => {
-                              event.preventDefault();
-                              event.stopPropagation();
-                              setDismissedSelectedPopup(plot.key);
-                            }}
-                            className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-slate-500 transition hover:bg-slate-200 hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600"
-                          >
-                            <X className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      )}
-                      {!isSelected && <div className="font-semibold">{plot.plotLabel}</div>}
+                      <div className="mb-1 flex items-start justify-between gap-3">
+                        <div className="min-w-0 font-semibold">{plot.plotLabel}</div>
+                        <button
+                          type="button"
+                          aria-label="Close plot details"
+                          title="Close plot details"
+                          onClick={(event) => {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            setDismissedSelectedPopup(plot.key);
+                          }}
+                          className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-slate-500 transition hover:bg-slate-200 hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                       <div>{plot.farmerName}</div>
-                      <div className="text-slate-500">{[plot.village, plot.district].filter(Boolean).join(", ")}</div>
+                      <div className="text-slate-500">
+                        {[plot.village, plot.district].filter(Boolean).join(", ")}
+                      </div>
                       <div>Stage: {stage?.stageName ?? "—"}</div>
-                      <div>Foundation pruning: {stage ? formatDay(stage.savedFoundationPruningDate) : "—"}</div>
-                      <div>Fruit pruning: {stage ? formatDay(stage.savedFruitPruningDate) : "—"}</div>
                       <div>
-                        Yield {fmt(yieldOf(plot), 1, " T/acre")} · Brix {fmt(brixOf(plot), 1, "°")}
+                        Foundation pruning:{" "}
+                        {stage ? formatDay(stage.savedFoundationPruningDate) : "—"}
+                      </div>
+                      <div>
+                        Fruit pruning:{" "}
+                        {stage ? formatDay(stage.savedFruitPruningDate) : "—"}
+                      </div>
+                      <div>
+                        Yield {fmt(yieldOf(plot), 1, " T/acre")} · Brix{" "}
+                        {fmt(brixOf(plot), 1, "°")}
                       </div>
                       {growthMode && (
                         <div>
                           Growth:{" "}
                           {hasGrowthTile
-                            ? "NDVI tile loaded"
+                            ? "Tile loaded"
                             : growthTilesLoading
-                              ? "Loading analyze_Growth…"
+                              ? "Loading…"
                               : "No tile"}
                         </div>
                       )}
@@ -805,77 +834,204 @@ const OwnerPortfolioMap: React.FC<Props> = ({
       )}
     </div>
 
-      <aside className="flex min-h-0 flex-col rounded-xl border border-slate-200 bg-slate-50/60 p-3 lg:w-80 lg:shrink-0">
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">{modeLabel}</p>
-            <p className="mt-0.5 text-sm text-slate-700">
-              <span className="font-bold tabular-nums text-slate-900">{fmtInt(totalPlots)}</span> plots ·{" "}
-              <span className="font-bold tabular-nums text-slate-900">{fmtInt(totalFarmers)}</span> farmers
+      <aside className="flex min-h-0 flex-col gap-3 lg:w-[300px] lg:shrink-0 xl:w-80">
+        {/* Selected plot — attractive detail card */}
+        {selected ? (
+          <div className="overflow-hidden rounded-2xl border border-emerald-900/10 bg-gradient-to-br from-white via-[#f7fcf8] to-emerald-50/80 shadow-[0_10px_28px_rgba(15,80,50,0.08)]">
+            <div className="flex items-start justify-between gap-2 border-b border-emerald-900/5 px-3.5 py-2.5">
+              <div className="min-w-0">
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-emerald-700">
+                  Selected plot
+                </p>
+                <p className="mt-0.5 truncate text-sm font-bold text-slate-900">
+                  {selected.plot.plotLabel}
+                </p>
+                <p className="truncate text-xs text-slate-600">{selected.plot.farmerName}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onSelect("")} // parent maps empty → null
+                className="shrink-0 rounded-md p-1 text-slate-400 hover:bg-white hover:text-slate-700"
+                style={{ minHeight: 0 }}
+                aria-label="Clear plot selection"
+                title="Clear selection"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2 px-3.5 py-3">
+              <div className="rounded-xl bg-white/90 px-2.5 py-2 ring-1 ring-slate-100">
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Stage</p>
+                <p className="mt-0.5 text-xs font-semibold text-slate-800">
+                  {stages.get(selected.plot.plotId)?.stageName ?? "—"}
+                </p>
+              </div>
+              <div className="rounded-xl bg-white/90 px-2.5 py-2 ring-1 ring-slate-100">
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Yield</p>
+                <p className="mt-0.5 text-xs font-semibold tabular-nums text-slate-800">
+                  {fmt(yieldOf(selected.plot), 1, " T/ac")}
+                </p>
+              </div>
+              <div className="rounded-xl bg-white/90 px-2.5 py-2 ring-1 ring-slate-100">
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Brix</p>
+                <p className="mt-0.5 text-xs font-semibold tabular-nums text-slate-800">
+                  {fmt(brixOf(selected.plot), 1, "°")}
+                </p>
+              </div>
+              <div className="rounded-xl bg-white/90 px-2.5 py-2 ring-1 ring-slate-100">
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                  {modeLabel}
+                </p>
+                <p className="mt-0.5 truncate text-xs font-semibold text-slate-800">
+                  {colorMode === "growth"
+                    ? growthTiles[selected.plot.key]
+                      ? "Tile ready"
+                      : growthTilesLoading
+                        ? "Loading…"
+                        : "No tile"
+                    : categories.find((c) => c.key === plotCategory.get(selected.plot.key))?.label ?? "—"}
+                </p>
+              </div>
+            </div>
+            <p className="border-t border-emerald-900/5 px-3.5 py-2 text-[11px] text-slate-500">
+              {[selected.plot.village, selected.plot.district].filter(Boolean).join(", ") || "Location on map"}
+              {" · "}
+              Fruit pruning{" "}
+              {formatDay(stages.get(selected.plot.plotId)?.savedFruitPruningDate ?? null)}
             </p>
-            {colorMode === "growth" && (
-              <p className="mt-1 text-[11px] text-slate-500">
-                {growthTilesLoading
-                  ? `Loading analyze_Growth… ${growthLoadProgress.done}/${growthLoadProgress.total || "—"} (${fmtInt(Object.keys(growthTiles).length)} ready)`
-                  : Object.keys(growthTiles).length > 0
-                    ? `${fmtInt(Object.keys(growthTiles).length)} Growth NDVI tile${Object.keys(growthTiles).length === 1 ? "" : "s"}`
-                    : "No Growth tiles returned — try again or check admin API"}
+          </div>
+        ) : null}
+
+        {/* Top issues — same side-panel pattern as reference */}
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-emerald-900/10 bg-gradient-to-b from-[#f4fbf6] to-white shadow-[0_10px_30px_rgba(15,80,50,0.06)]">
+          <div className="border-b border-emerald-900/5 px-3.5 py-2.5">
+            <p className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+              <Stethoscope className="h-4 w-4 text-emerald-700" />
+              Top issues right now
+            </p>
+            <p className="mt-0.5 text-[11px] text-slate-500">
+              Click to view an alert or highlight its plots · {scopeLabel}
+            </p>
+          </div>
+          <div className="max-h-[220px] space-y-2 overflow-y-auto p-2.5 lg:max-h-none lg:flex-1">
+            {issues.filter((a) => a.level !== "good").length === 0 ? (
+              <p className="flex items-center gap-2 rounded-xl bg-emerald-50 px-3 py-2.5 text-xs font-medium text-emerald-800">
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                No top issues — selection looks stable.
               </p>
+            ) : (
+              issues
+                .filter((a) => a.level !== "good")
+                .slice(0, 6)
+                .map((a) => (
+                  <button
+                    key={a.id}
+                    type="button"
+                    onClick={() => {
+                      /* Focus map categories when title mentions a known legend key */
+                      const match = categories.find((c) =>
+                        a.title.toLowerCase().includes(c.label.toLowerCase().slice(0, 12)),
+                      );
+                      if (match && match.key !== "~loading") setHighlight(match.key);
+                    }}
+                    className="w-full rounded-xl border border-slate-100 bg-white p-2.5 text-left shadow-sm transition hover:border-emerald-200 hover:bg-emerald-50/40"
+                    style={{ minHeight: 0 }}
+                  >
+                    <div className="flex gap-2.5">
+                      <span className={`mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full ${ISSUE_DOT[a.level]}`} />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-semibold leading-snug text-slate-900">
+                          {friendlyIssueText(a.title)}
+                        </p>
+                        {a.plotCount != null && (
+                          <p className="mt-0.5 text-[11px] font-medium text-slate-500">
+                            {a.plotCount} plot{a.plotCount === 1 ? "" : "s"} affected
+                          </p>
+                        )}
+                        <p className="mt-1 text-xs leading-snug text-slate-600">
+                          {friendlyIssueText(a.cause || a.detail)}
+                        </p>
+                      </div>
+                    </div>
+                  </button>
+                ))
             )}
           </div>
-          {highlight && (
-            <button
-              type="button"
-              onClick={() => setHighlight(null)}
-              className="shrink-0 rounded-md px-2 py-0.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-50"
-              style={{ minHeight: 0 }}
-            >
-              Clear
-            </button>
-          )}
         </div>
-        <div className="mt-2 grid grid-cols-[1fr_auto_auto] gap-x-3 border-b border-slate-200 pb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-          <span>{isPruningMode(colorMode) ? "Month" : "Category"}</span>
-          <span className="text-right">Plots</span>
-          <span className="text-right">Farmers</span>
-        </div>
-        <ul className="mt-1 flex-1 space-y-1 overflow-y-auto">
-          {categories.length === 0 && <li className="py-3 text-center text-xs text-slate-500">No plots to show.</li>}
-          {categories.map((c) => {
-            const active = highlight === c.key;
-            const clickable = c.key !== "~loading";
-            const share = (countOf(c) / Math.max(1, isPruningMode(colorMode) ? totalFarmers : totalPlots)) * 100;
-            return (
-              <li key={c.key}>
-                <button
-                  type="button"
-                  disabled={!clickable}
-                  onClick={() => setHighlight(active ? null : c.key)}
-                  className={`w-full rounded-lg px-2 py-1.5 text-left transition ${
-                    active ? "bg-white ring-1 ring-emerald-500 shadow-sm" : clickable ? "hover:bg-white" : ""
-                  } ${highlight && !active ? "opacity-60" : ""}`}
-                  style={{ minHeight: 0 }}
-                  title={clickable ? "Click to highlight these plots on the map" : undefined}
-                >
-                  <span className="grid grid-cols-[1fr_auto_auto] items-center gap-x-3 text-xs">
-                    <span className="flex min-w-0 items-center gap-1.5">
-                      <span className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ background: c.color }} />
-                      <span className="truncate font-medium text-slate-800">{c.label}</span>
+
+        {/* Compact colour legend */}
+        <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">{modeLabel}</p>
+              <p className="mt-0.5 text-xs text-slate-700">
+                <span className="font-bold tabular-nums text-slate-900">{fmtInt(totalPlots)}</span> plots ·{" "}
+                <span className="font-bold tabular-nums text-slate-900">{fmtInt(totalFarmers)}</span> farmers
+              </p>
+              {colorMode === "growth" && (
+                <p className="mt-1 text-[11px] text-slate-500">
+                  {growthTilesLoading
+                    ? `Loading Growth… ${growthLoadProgress.done}/${growthLoadProgress.total || "—"}`
+                    : Object.keys(growthTiles).length > 0
+                      ? `${fmtInt(Object.keys(growthTiles).length)} Growth tile${Object.keys(growthTiles).length === 1 ? "" : "s"}`
+                      : "No Growth tiles yet"}
+                </p>
+              )}
+            </div>
+            {highlight && (
+              <button
+                type="button"
+                onClick={() => setHighlight(null)}
+                className="shrink-0 rounded-md px-2 py-0.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-50"
+                style={{ minHeight: 0 }}
+              >
+                Clear
+              </button>
+            )}
+          </div>
+          <ul className="mt-2 max-h-[140px] space-y-1 overflow-y-auto">
+            {categories.length === 0 && (
+              <li className="py-2 text-center text-xs text-slate-500">No plots to show.</li>
+            )}
+            {categories.map((c) => {
+              const active = highlight === c.key;
+              const clickable = c.key !== "~loading";
+              const share =
+                (countOf(c) / Math.max(1, isPruningMode(colorMode) ? totalFarmers : totalPlots)) * 100;
+              return (
+                <li key={c.key}>
+                  <button
+                    type="button"
+                    disabled={!clickable}
+                    onClick={() => setHighlight(active ? null : c.key)}
+                    className={`w-full rounded-lg px-2 py-1 text-left transition ${
+                      active ? "bg-white ring-1 ring-emerald-500 shadow-sm" : clickable ? "hover:bg-white" : ""
+                    } ${highlight && !active ? "opacity-60" : ""}`}
+                    style={{ minHeight: 0 }}
+                    title={clickable ? "Click to highlight these plots on the map" : undefined}
+                  >
+                    <span className="grid grid-cols-[1fr_auto_auto] items-center gap-x-2 text-[11px]">
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <span className="h-2 w-2 shrink-0 rounded-sm" style={{ background: c.color }} />
+                        <span className="truncate font-medium text-slate-800">{c.label}</span>
+                      </span>
+                      <span className="text-right tabular-nums text-slate-600">{fmtInt(c.plots)}</span>
+                      <span className="text-right font-semibold tabular-nums text-slate-900">
+                        {fmtInt(c.farmers)}
+                      </span>
                     </span>
-                    <span className="text-right tabular-nums text-slate-600">{fmtInt(c.plots)}</span>
-                    <span className="text-right font-semibold tabular-nums text-slate-900">{fmtInt(c.farmers)}</span>
-                  </span>
-                  <span className="mt-1 block h-1 overflow-hidden rounded-full bg-slate-200">
-                    <span className="block h-full rounded-full" style={{ width: `${share}%`, background: c.color }} />
-                  </span>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-        <p className="mt-2 text-[10px] leading-snug text-slate-400">
-          Bars show share of {countUnit}s. A farmer with plots in several {isPruningMode(colorMode) ? "months" : "categories"} is counted in each.
-        </p>
+                    <span className="mt-1 block h-1 overflow-hidden rounded-full bg-slate-200">
+                      <span
+                        className="block h-full rounded-full"
+                        style={{ width: `${share}%`, background: c.color }}
+                      />
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
       </aside>
     </div>
   );

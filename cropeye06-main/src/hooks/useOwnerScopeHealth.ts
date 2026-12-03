@@ -151,8 +151,7 @@ export function useOwnerScopeHealth(
         risk: plot.key === selected.key ? selected.risk : null,
       });
       alerts.forEach((alert) => {
-        // Portfolio list: skip "good" noise unless there are few plots.
-        if (alert.level === "good" && plots.length > 3) return;
+        // AVG / all-plots mode: keep every plot alert (including good) so the list is complete.
         out.push({
           ...alert,
           id: `${plot.key}::${alert.id}`,
@@ -163,7 +162,7 @@ export function useOwnerScopeHealth(
     });
     return out
       .sort((a, b) => ALERT_LEVEL_ORDER[a.level] - ALERT_LEVEL_ORDER[b.level])
-      .slice(0, 80);
+      .slice(0, 150);
   }, [plots, readings, selected.key, selected.risk]);
 
   /** Latest satellite reading date per plotId, for every plot loaded so far. */
@@ -264,12 +263,23 @@ export function useOwnerScopeHealth(
     };
   }, [plots, readings]);
 
+  /** NDVI/index series per plot key — used by farmers table Growth Trend / Why Flagged. */
+  const indicesByPlotKey = useMemo(() => {
+    const map = new Map<string, IndexPoint[]>();
+    plots.forEach((plot) => {
+      const series = readings[plot.plotId]?.indices;
+      if (series?.length) map.set(plot.key, series);
+    });
+    return map;
+  }, [plots, readings]);
+
   return {
     health,
     allPlotAlerts,
     satelliteDates,
     averageIndexSeries,
     averageMoisture,
+    indicesByPlotKey,
     loading: pending > 0,
     pending,
   };

@@ -65,6 +65,18 @@ export const INDEX_DEFS: {
   status: (v: number) => { label: string; tone: Tone };
 }[] = [
   {
+    key: "moisture",
+    short: "NDRE",
+    name: "Normalized Difference Red Edge",
+    measures: "Leaf chlorophyll / nitrogen",
+    status: (v) =>
+      v < 0.15
+        ? { label: "Low chlorophyll", tone: "amber" }
+        : v < 0.3
+          ? { label: "Moderate", tone: "sky" }
+          : { label: "High", tone: "emerald" },
+  },
+  {
     key: "growth",
     short: "NDVI",
     name: "Normalized Difference Vegetation Index",
@@ -77,18 +89,6 @@ export const INDEX_DEFS: {
           : v < 0.6
             ? { label: "Healthy", tone: "emerald" }
             : { label: "Dense", tone: "emerald" },
-  },
-  {
-    key: "moisture",
-    short: "NDRE",
-    name: "Normalized Difference Red Edge",
-    measures: "Leaf chlorophyll / nitrogen",
-    status: (v) =>
-      v < 0.15
-        ? { label: "Low chlorophyll", tone: "amber" }
-        : v < 0.3
-          ? { label: "Moderate", tone: "sky" }
-          : { label: "High", tone: "emerald" },
   },
   {
     key: "stress",

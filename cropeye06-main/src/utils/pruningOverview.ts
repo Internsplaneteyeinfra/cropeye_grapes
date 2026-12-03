@@ -6,6 +6,10 @@ export type PruningMonth = {
   /** YYYY-MM */
   month: string;
   label: string;
+  /** Short axis label, e.g. "Oct 25 · 3". */
+  axisLabel: string;
+  /** Unique farmers with foundation and/or fruit pruning in this month. */
+  farmers: number;
   /** Unique farmers with a foundation pruning date in this month. */
   foundation: number;
   /** Unique farmers with a fruit pruning date in this month. */
@@ -42,9 +46,20 @@ export function monthLabel(month: string): string {
   return `${MONTHS[Number(m) - 1]} ${y}`;
 }
 
+/** Compact month label for chart axis, e.g. "Oct 25". */
+export function shortMonthLabel(month: string): string {
+  const [y, m] = month.split("-");
+  return `${MONTHS[Number(m) - 1]} ${String(y).slice(-2)}`;
+}
+
 function nextMonth(month: string): string {
   const [y, m] = month.split("-").map(Number);
   return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`;
+}
+
+function prevMonth(month: string): string {
+  const [y, m] = month.split("-").map(Number);
+  return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, "0")}`;
 }
 
 /**
@@ -96,13 +111,19 @@ export function pruningOverview(
   const keys = [...foundationByMonth.keys(), ...fruitByMonth.keys()].sort();
   const months: PruningMonth[] = [];
   if (keys.length > 0) {
-    const last = keys[keys.length - 1];
-    for (let m = keys[0]; m <= last; m = nextMonth(m)) {
+    // Newest → oldest on the X-axis (e.g. 2026 back to 2025).
+    const first = keys[0];
+    for (let m = keys[keys.length - 1]; m >= first; m = prevMonth(m)) {
+      const foundationSet = foundationByMonth.get(m) ?? new Set<string>();
+      const fruitSet = fruitByMonth.get(m) ?? new Set<string>();
+      const farmers = new Set([...foundationSet, ...fruitSet]).size;
       months.push({
         month: m,
         label: monthLabel(m),
-        foundation: foundationByMonth.get(m)?.size ?? 0,
-        fruit: fruitByMonth.get(m)?.size ?? 0,
+        farmers,
+        axisLabel: `${shortMonthLabel(m)} · ${farmers}`,
+        foundation: foundationSet.size,
+        fruit: fruitSet.size,
       });
     }
   }

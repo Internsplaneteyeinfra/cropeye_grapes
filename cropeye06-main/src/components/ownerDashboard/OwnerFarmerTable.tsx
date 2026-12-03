@@ -8,56 +8,147 @@ import {
 } from "../../utils/ownerPortfolio";
 import { plotFarmerKey } from "./OwnerScopeSelector";
 import { EmptyState, fmt, fmtInt } from "./ownerDashboardUi";
-import { HEALTH_ORDER, type HealthStatus, type PlotHealth } from "../../hooks/useOwnerScopeHealth";
-import type { SeasonStage } from "../../hooks/useOwnerSeasonStages";
-import { MISSING_LABEL, satelliteState } from "../../utils/dataAvailability";
-import { VARIETY_NOT_REPORTED } from "../../utils/grapeVarieties";
-import { HEALTH_STYLE } from "./OwnerHealthBoard";
+import type { PlotHealth } from "../../hooks/useOwnerScopeHealth";
+import type { IndexPoint } from "../../hooks/useOwnerPlotInsights";
 
 type Row = {
   key: string;
+  firstName: string;
+  lastName: string;
   name: string;
   phone: string;
   location: string;
   district: string;
-  fieldOfficer: string;
   firstPlotKey: string | null;
   plots: OwnerPlotRecord[];
   summary: PortfolioSummary | null;
-  health: HealthStatus | null;
 };
-
-const unique = (values: (string | null | undefined)[]) =>
-  [...new Set(values.map((v) => v?.trim()).filter((v): v is string => !!v))];
-
-/** "Flowering" for one stage, "Flowering +1" when plots are at different stages. */
-const joinFirst = (values: string[]) => (values.length <= 1 ? values[0] ?? null : `${values[0]} +${values.length - 1}`);
-
-const range = (values: number[]) => {
-  if (values.length === 0) return null;
-  const lo = Math.min(...values);
-  const hi = Math.max(...values);
-  return lo === hi ? `Day ${lo}` : `Day ${lo}–${hi}`;
-};
-
-const newest = (dates: (string | null | undefined)[]) =>
-  dates.filter((d): d is string => !!d).sort((a, b) => new Date(b).getTime() - new Date(a).getTime())[0] ?? null;
 
 type Props = {
-  /** Plots in the current scope. */
   plots: OwnerPlotRecord[];
-  /** Registered farmers in the current scope, including those without plots. */
   farmers: OwnerFarmerRecord[];
   scopeLabel: string;
   selectedKey: string | null;
   onSelectPlot: (plotKey: string) => void;
   loading: boolean;
   agroLoading: boolean;
-  /** Live health per plot key; a farmer shows their worst plot. */
   health: Map<string, PlotHealth>;
-  /** Season stage per plot id from /grapes/stages. */
-  stages: Map<string, SeasonStage>;
-  stagesFailed: Set<string>;
+  /** NDVI series per plot key for Growth Trend sparklines. */
+  indicesByPlotKey: Map<string, IndexPoint[]>;
+};
+
+function splitName(full: string): { firstName: string; lastName: string } {
+  const parts = full.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return { firstName: "—", lastName: "" };
+  if (parts.length === 1) return { firstName: parts[0], lastName: "" };
+  return { firstName: parts[0], lastName: parts.slice(1).join(" ") };
+}
+
+/** Last ~8 NDVI points + 30-day delta for Growth Trend. */
+function growthTrendOf(series: IndexPoint[] | undefined): {
+  points: number[];
+  delta: number | null;
+} {
+  if (!series?.length) return { points: [], delta: null };
+  const withNdvi = series
+    .filter((p) => p.growth != null && Number.isFinite(p.growth))
+    .map((p) => ({ date: p.date, v: p.growth as number }));
+  if (withNdvi.length === 0) return { points: [], delta: null };
+  const points = withNdvi.slice(-8).map((p) => p.v);
+  const latest = withNdvi[withNdvi.length - 1];
+  const latestMs = new Date(`${latest.date}T00:00:00`).getTime();
+  const target = latestMs - 30 * 24 * 60 * 60 * 1000;
+  let baseline = withNdvi[0];
+  for (const row of withNdvi) {
+    const t = new Date(`${row.date}T00:00:00`).getTime();
+    if (t <= target) baseline = row;
+    else break;
+  }
+  if (baseline.date === latest.date && withNdvi.length > 1) {
+    baseline = withNdvi[Math.max(0, withNdvi.length - Math.min(6, withNdvi.length))];
+  }
+  return { points, delta: latest.v - baseline.v };
+}
+
+function whyFlaggedOf(
+  plots: OwnerPlotRecord[],
+  health: Map<string, PlotHealth>,
+  indicesByPlotKey: Map<string, IndexPoint[]>,
+): string {
+  const notes: string[] = [];
+  const yields = plots
+    .map((p) => p.agro?.yieldTPerAcre)
+    .filter((v): v is number => v != null && Number.isFinite(v) && v > 0);
+  if (yields.length) {
+    const avg = yields.reduce((s, v) => s + v, 0) / yields.length;
+    if (avg < 8) notes.push(`Low yield ${avg.toFixed(0)} T/acre`);
+  }
+
+  let worstDelta: number | null = null;
+  plots.forEach((p) => {
+    const { delta } = growthTrendOf(indicesByPlotKey.get(p.key));
+    if (delta == null) return;
+    if (worstDelta == null || delta < worstDelta) worstDelta = delta;
+  });
+  if (worstDelta != null && worstDelta < -0.05) {
+    notes.push(`Growth ↓ ${Math.abs(worstDelta).toFixed(2)} in 30 d`);
+  }
+
+  let weak = 0;
+  plots.forEach((p) => {
+    const series = indicesByPlotKey.get(p.key);
+    const ndviPts = series?.filter((x) => x.growth != null) ?? [];
+    const last = ndviPts.length ? ndviPts[ndviPts.length - 1].growth : null;
+    if (last != null && last < 0.3) weak += 1;
+  });
+  if (weak > 0) notes.push("Weak canopy (NDVI < 0.3)");
+
+  const reasons = plots
+    .map((p) => health.get(p.key))
+    .filter((h): h is PlotHealth => !!h && h.status !== "Healthy")
+    .map((h) => h.reason);
+  reasons.forEach((r) => {
+    if (r && !notes.some((n) => n.toLowerCase().includes(r.toLowerCase().slice(0, 12)))) {
+      notes.push(r);
+    }
+  });
+
+  return notes.slice(0, 3).join(" · ") || "—";
+}
+
+const Sparkline: React.FC<{ points: number[]; delta: number | null }> = ({ points, delta }) => {
+  if (points.length < 2) {
+    return <span className="text-xs text-slate-400">—</span>;
+  }
+  const w = 56;
+  const h = 22;
+  const min = Math.min(...points);
+  const max = Math.max(...points);
+  const span = max - min || 0.01;
+  const coords = points
+    .map((v, i) => {
+      const x = (i / (points.length - 1)) * (w - 2) + 1;
+      const y = h - 2 - ((v - min) / span) * (h - 4);
+      return `${x},${y}`;
+    })
+    .join(" ");
+  const falling = (delta ?? 0) < -0.02;
+  const rising = (delta ?? 0) > 0.02;
+  const stroke = falling ? "#dc2626" : rising ? "#16a34a" : "#64748b";
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} aria-hidden className="shrink-0">
+        <polyline fill="none" stroke={stroke} strokeWidth="1.6" strokeLinejoin="round" points={coords} />
+      </svg>
+      <span
+        className={`text-xs font-semibold tabular-nums ${
+          falling ? "text-red-600" : rising ? "text-emerald-700" : "text-slate-600"
+        }`}
+      >
+        {delta == null ? "—" : `${delta > 0 ? "+" : ""}${delta.toFixed(2)}`}
+      </span>
+    </span>
+  );
 };
 
 const OwnerFarmerTable: React.FC<Props> = ({
@@ -69,8 +160,7 @@ const OwnerFarmerTable: React.FC<Props> = ({
   loading,
   agroLoading,
   health,
-  stages,
-  stagesFailed,
+  indicesByPlotKey,
 }) => {
   const [query, setQuery] = useState("");
 
@@ -78,54 +168,52 @@ const OwnerFarmerTable: React.FC<Props> = ({
     const byKey = new Map<string, Row>();
     groupPlots(plots, plotFarmerKey, (p) => p.farmerName).forEach((g) => {
       const p = g.plots[0];
+      const split = splitName(g.label);
       byKey.set(g.key, {
         key: g.key,
+        firstName: split.firstName,
+        lastName: split.lastName,
         name: g.label,
         phone: "",
         location: [p.village, p.taluka].filter(Boolean).join(", "),
         district: p.district,
-        fieldOfficer: p.fieldOfficerName,
         firstPlotKey: p.key,
         plots: g.plots,
         summary: g.summary,
-        health:
-          g.plots
-            .map((x) => health.get(x.key)?.status)
-            .filter((s): s is HealthStatus => !!s)
-            .sort((a, b) => HEALTH_ORDER.indexOf(a) - HEALTH_ORDER.indexOf(b))[0] ?? null,
       });
     });
     farmers.forEach((f) => {
       const existing = byKey.get(f.key);
       if (existing) {
         existing.phone = f.phone;
+        existing.firstName = f.firstName || existing.firstName;
+        existing.lastName = f.lastName || existing.lastName;
         return;
       }
       byKey.set(f.key, {
         key: f.key,
+        firstName: f.firstName || splitName(f.name).firstName,
+        lastName: f.lastName || splitName(f.name).lastName,
         name: f.name,
         phone: f.phone,
         location: [f.village, f.taluka].filter(Boolean).join(", "),
         district: f.district,
-        fieldOfficer: f.fieldOfficerName,
         firstPlotKey: null,
         plots: [],
         summary: null,
-        health: null,
       });
     });
     return [...byKey.values()].sort(
       (a, b) =>
         (b.summary?.avgYield ?? -1) - (a.summary?.avgYield ?? -1) ||
-        (b.summary?.plots ?? 0) - (a.summary?.plots ?? 0) ||
         a.name.localeCompare(b.name),
     );
-  }, [plots, farmers, health]);
+  }, [plots, farmers]);
 
   const q = query.trim().toLowerCase();
   const shown = q
     ? rows.filter((r) =>
-        [r.name, r.phone, r.location, r.district, r.fieldOfficer, ...r.plots.map((p) => p.variety ?? "")].some((v) =>
+        [r.firstName, r.lastName, r.name, r.phone, r.location, r.district].some((v) =>
           v.toLowerCase().includes(q),
         ),
       )
@@ -137,7 +225,7 @@ const OwnerFarmerTable: React.FC<Props> = ({
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <div>
           <p className="flex items-center gap-2 text-sm font-semibold text-slate-800">
-            <Tractor className="h-4 w-4 text-emerald-700" /> All farmers · {scopeLabel}
+            <Tractor className="h-4 w-4 text-emerald-700" /> Farmers · {scopeLabel}
           </p>
           <p className="text-xs text-slate-500">
             {fmtInt(rows.length)} farmer{rows.length === 1 ? "" : "s"} · {fmtInt(withPlots)} with mapped plots.
@@ -149,8 +237,8 @@ const OwnerFarmerTable: React.FC<Props> = ({
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search farmer, village, variety…"
-            className="w-44 border-0 bg-transparent p-0 text-xs text-slate-800 outline-none focus:ring-0"
+            placeholder="Search name, village…"
+            className="w-40 border-0 bg-transparent p-0 text-xs text-slate-800 outline-none focus:ring-0"
             style={{ minHeight: 0 }}
           />
         </label>
@@ -161,160 +249,75 @@ const OwnerFarmerTable: React.FC<Props> = ({
       ) : shown.length === 0 ? (
         <EmptyState message={q ? "No farmer matches your search." : "No farmers registered in this selection."} />
       ) : (
-        <div className="max-h-[460px] overflow-auto rounded-xl border border-slate-100">
-          <table className="w-full min-w-[1320px] text-sm">
+        <div className="max-h-[460px] overflow-y-auto overflow-x-hidden rounded-xl border border-slate-100">
+          <table className="w-full table-fixed text-xs sm:text-sm">
             <thead className="sticky top-0 z-10 bg-slate-50">
-              <tr className="text-left text-[11px] uppercase tracking-wide text-slate-500">
-                <th className="px-3 py-2">#</th>
-                <th className="px-3 py-2">Health</th>
-                <th className="px-3 py-2">Farmer</th>
-                <th className="px-3 py-2">Location</th>
-                <th className="px-3 py-2">Field officer</th>
-                <th className="px-3 py-2">Variety</th>
-                <th className="px-3 py-2">Crop stage</th>
-                <th className="px-3 py-2 whitespace-nowrap">After fruit pruning</th>
-                <th className="px-3 py-2 text-right">Plots</th>
-                <th className="px-3 py-2 text-right">Area (ac)</th>
-                <th className="px-3 py-2 text-right">Yield (T/ac)</th>
-                <th className="px-3 py-2 text-right whitespace-nowrap">Est. production (T)</th>
-                <th className="px-3 py-2 text-right">Brix</th>
-                <th className="px-3 py-2 text-right">Ready</th>
-                <th className="px-3 py-2 whitespace-nowrap">Last satellite reading</th>
+              <tr className="text-left text-[10px] uppercase tracking-wide text-slate-500 sm:text-[11px]">
+                <th className="w-[4%] px-1.5 py-2 sm:px-2">#</th>
+                <th className="w-[10%] px-1.5 py-2 sm:px-2">First</th>
+                <th className="w-[10%] px-1.5 py-2 sm:px-2">Last</th>
+                <th className="w-[12%] px-1.5 py-2 sm:px-2">Location</th>
+                <th className="w-[8%] px-1.5 py-2 text-right sm:px-2">Area</th>
+                <th className="w-[8%] px-1.5 py-2 text-right sm:px-2">Yield</th>
+                <th className="w-[9%] px-1.5 py-2 text-right sm:px-2">Est. prod</th>
+                <th className="w-[7%] px-1.5 py-2 text-right sm:px-2">Brix</th>
+                <th className="w-[14%] px-1.5 py-2 sm:px-2">Growth trend</th>
+                <th className="w-[18%] px-1.5 py-2 sm:px-2">Why flagged</th>
               </tr>
             </thead>
             <tbody>
               {shown.map((r, i) => {
-                const active = r.summary != null && plots.some((p) => p.key === selectedKey && plotFarmerKey(p) === r.key);
-                const varieties = unique(r.plots.map((p) => p.variety));
-                const varietySecondary = unique(r.plots.map((p) => p.varietySecondary)).join(", ");
-                const plotStages = r.plots.map((p) => stages.get(p.plotId)).filter((s): s is SeasonStage => !!s);
-                const stagePending = r.plots.some((p) => p.plotId && !stages.has(p.plotId) && !stagesFailed.has(p.plotId));
-                const stageName = joinFirst(unique(plotStages.map((s) => s.stageName)));
-                const dafp = range(
-                  plotStages.map((s) => s.daysAfterFruitPruning).filter((d): d is number => d != null),
-                );
-                const upcomingPruning = unique(
-                  plotStages
-                    .filter((s) => s.daysAfterFruitPruning == null && s.fruitPruningDate)
-                    .map((s) => s.fruitPruningDate)
-                    .filter((d) => new Date(`${d}T00:00:00`).getTime() > Date.now()),
-                ).sort()[0];
-                const healthPending = r.plots.some((p) => p.plotId && !health.has(p.key));
-                const reading = satelliteState(newest(r.plots.map((p) => health.get(p.key)?.satelliteDate)));
-                const pendingCell = <span className="text-xs text-slate-400">Loading…</span>;
-                const missing = (why: string) => (
-                  <span className="text-xs text-slate-400" title={why}>
-                    {MISSING_LABEL.not_available}
-                  </span>
-                );
+                const active =
+                  r.summary != null &&
+                  plots.some((p) => p.key === selectedKey && plotFarmerKey(p) === r.key);
+                const trendSeries = r.plots
+                  .map((p) => indicesByPlotKey.get(p.key))
+                  .find((s) => s && s.length > 0);
+                const trend = growthTrendOf(trendSeries);
+                const flagged = r.summary
+                  ? whyFlaggedOf(r.plots, health, indicesByPlotKey)
+                  : "—";
                 return (
                   <tr
                     key={r.key}
                     onClick={() => r.firstPlotKey && onSelectPlot(r.firstPlotKey)}
-                    className={`border-t border-slate-100 ${r.firstPlotKey ? "cursor-pointer hover:bg-slate-50" : ""} ${
-                      active ? "bg-emerald-50" : ""
-                    }`}
+                    className={`border-t border-slate-100 ${
+                      r.firstPlotKey ? "cursor-pointer hover:bg-slate-50" : ""
+                    } ${active ? "bg-emerald-50" : ""}`}
                   >
-                    <td className="px-3 py-2 text-slate-400">{i + 1}</td>
-                    <td className="px-3 py-2">
-                      {r.health ? (
-                        <span
-                          className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-semibold ${HEALTH_STYLE[r.health].chip}`}
-                        >
-                          <span className={`h-2 w-2 rounded-full ${HEALTH_STYLE[r.health].dot}`} /> {r.health}
-                        </span>
-                      ) : (
-                        <span className="text-xs text-slate-400">{r.summary ? "Checking…" : "—"}</span>
-                      )}
+                    <td className="px-1.5 py-2 text-slate-400 sm:px-2">{i + 1}</td>
+                    <td className="truncate px-1.5 py-2 font-medium text-slate-900 sm:px-2" title={r.firstName}>
+                      {r.firstName || "—"}
                     </td>
-                    <td className="max-w-[200px] px-3 py-2">
-                      <span className="block truncate font-medium text-slate-900">{r.name}</span>
-                      {r.phone && <span className="block text-xs text-slate-500">{r.phone}</span>}
+                    <td className="truncate px-1.5 py-2 text-slate-800 sm:px-2" title={r.lastName}>
+                      {r.lastName || "—"}
                     </td>
-                    <td className="max-w-[200px] px-3 py-2 text-slate-600">
-                      <span className="block truncate">{r.location || "—"}</span>
-                      <span className="block truncate text-xs text-slate-400">{r.district}</span>
+                    <td className="truncate px-1.5 py-2 text-slate-600 sm:px-2" title={r.location || r.district}>
+                      {r.location || r.district || "—"}
                     </td>
-                    <td className="max-w-[160px] truncate px-3 py-2 text-slate-600">{r.fieldOfficer}</td>
                     {r.summary ? (
                       <>
-                        <td className="max-w-[160px] px-3 py-2 text-slate-700">
-                          {varieties.length > 0 ? (
-                            <span className="block min-w-0" title={[varieties.join(", "), varietySecondary].filter(Boolean).join(" · ")}>
-                              <span className="block truncate">{varieties.join(", ")}</span>
-                              {varietySecondary ? (
-                                <span className="block truncate text-[11px] text-slate-400">
-                                  {varietySecondary}
-                                </span>
-                              ) : null}
-                            </span>
-                          ) : (
-                            <span
-                              className="text-xs text-slate-400"
-                              title="crop_variety was null/empty on Farm and team-connect farmer."
-                            >
-                              {VARIETY_NOT_REPORTED}
-                            </span>
-                          )}
+                        <td className="px-1.5 py-2 text-right tabular-nums text-slate-700 sm:px-2">
+                          {fmt(r.summary.areaAcres, 1)}
                         </td>
-                        <td className="max-w-[170px] px-3 py-2 text-slate-700">
-                          {stageName ? (
-                            <span className="block truncate" title={unique(plotStages.map((s) => s.stageName)).join(", ")}>
-                              {stageName}
-                            </span>
-                          ) : stagePending ? (
-                            pendingCell
-                          ) : (
-                            missing("Crop stage could not be read from /grapes/stages for this plot.")
-                          )}
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-2 tabular-nums text-slate-700">
-                          {dafp ??
-                            (stagePending ? (
-                              pendingCell
-                            ) : upcomingPruning ? (
-                              <span className="rounded-full bg-sky-100 px-2 py-0.5 text-xs font-semibold text-sky-800">
-                                Pruning on{" "}
-                                {new Date(`${upcomingPruning}T00:00:00`).toLocaleDateString("en-GB", {
-                                  day: "numeric",
-                                  month: "short",
-                                })}
-                              </span>
-                            ) : (
-                              missing("Fruit pruning date is not set.")
-                            ))}
-                        </td>
-                        <td className="px-3 py-2 text-right tabular-nums">{fmtInt(r.summary.plots)}</td>
-                        <td className="px-3 py-2 text-right tabular-nums">{fmt(r.summary.areaAcres, 1)}</td>
-                        <td className="px-3 py-2 text-right font-semibold tabular-nums text-emerald-700">
+                        <td className="px-1.5 py-2 text-right font-semibold tabular-nums text-emerald-700 sm:px-2">
                           {agroLoading ? "…" : fmt(r.summary.avgYield, 2)}
                         </td>
-                        <td className="px-3 py-2 text-right font-semibold tabular-nums text-slate-800">
+                        <td className="px-1.5 py-2 text-right font-semibold tabular-nums text-slate-800 sm:px-2">
                           {agroLoading ? "…" : fmt(r.summary.estProductionT, 1)}
                         </td>
-                        <td className="px-3 py-2 text-right tabular-nums">
+                        <td className="px-1.5 py-2 text-right tabular-nums text-slate-700 sm:px-2">
                           {agroLoading ? "…" : fmt(r.summary.avgBrix, 1)}
                         </td>
-                        <td className="px-3 py-2 text-right tabular-nums">{fmtInt(r.summary.readyToHarvest)}</td>
-                        <td className="whitespace-nowrap px-3 py-2 text-xs">
-                          {healthPending && reading.kind === "not_available" ? (
-                            pendingCell
-                          ) : reading.kind === "value" ? (
-                            <span className="text-slate-700">{reading.text}</span>
-                          ) : (
-                            <span
-                              title={reading.why}
-                              className={`rounded-full px-2 py-0.5 font-semibold ${
-                                reading.kind === "overdue" ? "bg-amber-100 text-amber-800" : "bg-slate-100 text-slate-600"
-                              }`}
-                            >
-                              {reading.kind === "overdue" ? `${MISSING_LABEL.overdue} · ${reading.text}` : reading.text}
-                            </span>
-                          )}
+                        <td className="px-1.5 py-2 sm:px-2">
+                          <Sparkline points={trend.points} delta={trend.delta} />
+                        </td>
+                        <td className="px-1.5 py-2 text-[11px] leading-snug text-slate-600 sm:px-2" title={flagged}>
+                          <span className="line-clamp-2">{flagged}</span>
                         </td>
                       </>
                     ) : (
-                      <td colSpan={10} className="px-3 py-2 text-right text-xs text-slate-400">
+                      <td colSpan={6} className="px-1.5 py-2 text-right text-xs text-slate-400 sm:px-2">
                         No plot mapped yet
                       </td>
                     )}

@@ -12,6 +12,10 @@ export type OwnerAlert = {
   title: string;
   detail: string;
   action?: string;
+  /** Short plain-language cause for the side-panel cards. */
+  cause?: string;
+  /** Optional count of affected plots (portfolio alerts). */
+  plotCount?: number;
 };
 
 export const ALERT_LEVEL_ORDER: Record<AlertLevel, number> = { critical: 0, warning: 1, info: 2, good: 3 };
@@ -47,7 +51,8 @@ function riskAlerts(risk: OwnerRisk | null): OwnerAlert[] {
         level: "critical",
         category: "Pest & disease",
         title: `High ${kind.toLowerCase()} risk: ${name}`,
-        detail: `Current growth stage and weather favour ${name}.`,
+        detail: `Current crop stage and weather favour ${name}.`,
+        cause: "Weather and crop stage raise infection / pest pressure.",
         action: "Scout the plot and plan a preventive spray.",
       }),
     );
@@ -59,6 +64,7 @@ function riskAlerts(risk: OwnerRisk | null): OwnerAlert[] {
         category: "Pest & disease",
         title: `${moderate.length} moderate ${kind.toLowerCase()} risk${moderate.length === 1 ? "" : "s"}`,
         detail: moderate.join(", "),
+        cause: "Conditions support build-up if scouting is delayed.",
       });
     }
   });
@@ -72,8 +78,9 @@ function harvestAlerts(plot: OwnerPlotRecord, scopePlots: OwnerPlotRecord[]): Ow
       id: "agro-missing",
       level: "info",
       category: "Data",
-      title: "No satellite yield statistics",
-      detail: "agroStats has no yield, Brix or harvest estimate for this plot yet.",
+      title: "Yield estimate not available yet",
+      detail: "Satellite yield / sugar estimate has not arrived for this plot.",
+      cause: "Plot boundary missing or still processing.",
     }];
   }
   const alerts: OwnerAlert[] = [];
@@ -84,7 +91,8 @@ function harvestAlerts(plot: OwnerPlotRecord, scopePlots: OwnerPlotRecord[]): Ow
       level: days <= 15 ? "warning" : "info",
       category: "Harvest",
       title: `Harvest in ${Math.round(days)} days`,
-      detail: agro.brix != null ? `Current Brix ${agro.brix.toFixed(1)}°.` : "Brix not reported yet.",
+      detail: agro.brix != null ? `Current sugar ${agro.brix.toFixed(1)}° Brix.` : "Sugar not reported yet.",
+      cause: "Plot is inside the harvest window from satellite maturity.",
       action: days <= 15 ? "Book labour, crates and buyer." : undefined,
     });
   }
@@ -95,7 +103,8 @@ function harvestAlerts(plot: OwnerPlotRecord, scopePlots: OwnerPlotRecord[]): Ow
         level: "good",
         category: "Harvest",
         title: "Sugar at harvest level",
-        detail: `Brix ${agro.brix.toFixed(1)}° is at or above the 18° table-grape harvest level.`,
+        detail: `Sugar ${agro.brix.toFixed(1)}° Brix is at or above the 18° table-grape harvest level.`,
+        cause: "Berry ripening has reached the target sugar band.",
       });
     } else if (days != null && days <= 15 && agro.brix < 16) {
       alerts.push({
@@ -103,7 +112,8 @@ function harvestAlerts(plot: OwnerPlotRecord, scopePlots: OwnerPlotRecord[]): Ow
         level: "warning",
         category: "Harvest",
         title: "Low sugar close to harvest",
-        detail: `Brix ${agro.brix.toFixed(1)}° with ${Math.round(days)} days left; berries may not reach 18°.`,
+        detail: `Sugar ${agro.brix.toFixed(1)}° Brix with ${Math.round(days)} days left; berries may not reach 18°.`,
+        cause: "Ripening is behind schedule for the remaining days.",
         action: "Consider delaying harvest and checking potash nutrition.",
       });
     }
@@ -122,7 +132,8 @@ function harvestAlerts(plot: OwnerPlotRecord, scopePlots: OwnerPlotRecord[]): Ow
         level: "warning",
         category: "Yield",
         title: `Yield ${pct(-gap)} below nearby plots`,
-        detail: `${agro.yieldTPerAcre.toFixed(2)} T/acre vs ${peerAvg.toFixed(2)} T/acre average of ${peerYields.length} plots in this selection.`,
+        detail: `${agro.yieldTPerAcre.toFixed(2)} T/acre vs ${peerAvg.toFixed(2)} T/acre average nearby.`,
+        cause: "Canopy, irrigation or nutrition lagging vs neighbours.",
         action: "Compare canopy, irrigation and nutrition with top plots.",
       });
     } else if (gap >= 0.25) {
@@ -132,6 +143,7 @@ function harvestAlerts(plot: OwnerPlotRecord, scopePlots: OwnerPlotRecord[]): Ow
         category: "Yield",
         title: `Yield ${pct(gap)} above nearby plots`,
         detail: `${agro.yieldTPerAcre.toFixed(2)} T/acre vs ${peerAvg.toFixed(2)} T/acre selection average.`,
+        cause: "Stronger canopy / irrigation performance than peers.",
       });
     }
   }
@@ -143,16 +155,30 @@ function harvestAlerts(plot: OwnerPlotRecord, scopePlots: OwnerPlotRecord[]): Ow
       category: "Soil",
       title: agro.soilPH < 6 ? "Acidic soil" : "Alkaline soil",
       detail: `Soil pH ${agro.soilPH.toFixed(1)} is outside the 6.0–8.0 range grapes tolerate.`,
+      cause: "Soil chemistry outside the preferred grape band.",
       action: agro.soilPH < 6 ? "Apply lime as per soil test." : "Apply gypsum / sulphur as per soil test.",
     });
   }
+
+  // Field score / weak canopy — farmer-friendly wording (no "NDVI").
+  if (agro.fieldScore != null && agro.fieldScore < 45) {
+    alerts.push({
+      id: "weak-field-score",
+      level: "warning",
+      category: "Canopy",
+      title: `Weak field score (${agro.fieldScore.toFixed(0)})`,
+      detail: "Patchy canopy / uneven growth across the plot.",
+      cause: "Usually gap filling, nutrient deficiency or weed pressure.",
+      action: "Walk the weak patches and check nutrition / weeds.",
+    });
+  }
+
   return alerts;
 }
 
 /**
  * Rule-based detection for Alerts & detection.
- * Soil moisture and canopy/vigour (NDVI/NDMI) alerts are omitted —
- * those live in Crop health / Averages panels, not this feed.
+ * Prefer farmer-facing language (no raw index jargon in titles).
  */
 export function buildPlotAlerts(input: PlotAlertInput, _now = new Date()): OwnerAlert[] {
   return [
@@ -161,42 +187,82 @@ export function buildPlotAlerts(input: PlotAlertInput, _now = new Date()): Owner
   ].sort((a, b) => ALERT_LEVEL_ORDER[a.level] - ALERT_LEVEL_ORDER[b.level]);
 }
 
-/** Counts across every plot in scope, from agroStats only (no per-plot API calls). */
+/** Portfolio roll-ups for the "Top issues" side panel. */
 export function buildScopeAlerts(plots: OwnerPlotRecord[]): OwnerAlert[] {
   if (plots.length === 0) return [];
   const alerts: OwnerAlert[] = [];
+  const withYield = plots.filter((p) => p.agro?.yieldTPerAcre != null && Number.isFinite(p.agro.yieldTPerAcre));
+  const lowYield = withYield.filter((p) => (p.agro!.yieldTPerAcre as number) < 8);
+  const weakScore = plots.filter((p) => p.agro?.fieldScore != null && p.agro.fieldScore < 45);
   const harvestSoon = plots.filter((p) => p.agro?.daysToHarvest != null && p.agro.daysToHarvest >= 0 && p.agro.daysToHarvest <= 15);
   const noAgro = plots.filter((p) => !p.agro);
   const lowBrixNearHarvest = harvestSoon.filter((p) => p.agro?.brix != null && p.agro.brix < 16);
   const noFo = plots.filter((p) => !p.fieldOfficerName || /not linked|unassigned/i.test(p.fieldOfficerName));
 
+  if (lowYield.length > 0 && withYield.length >= 3) {
+    alerts.push({
+      id: "scope-low-yield",
+      level: lowYield.length / withYield.length >= 0.4 ? "critical" : "warning",
+      category: "Yield",
+      title: `${lowYield.length} plot${lowYield.length === 1 ? "" : "s"} with yield estimate below 8 T/acre`,
+      detail: `Satellite yield estimate · ${lowYield.length} of ${withYield.length} below 8 T/acre.`,
+      cause: "Low canopy fill or water stress during key growth — late pruning, drip gaps, or nutrition lag.",
+      action: "Prioritise irrigation checks and canopy walk on the lowest plots.",
+      plotCount: lowYield.length,
+    });
+  }
+
+  if (weakScore.length > 0) {
+    alerts.push({
+      id: "scope-weak-score",
+      level: "warning",
+      category: "Canopy",
+      title: `${weakScore.length} plot${weakScore.length === 1 ? "" : "s"} with weak field score`,
+      detail: "Patchy canopy / uneven growth detected across the selection.",
+      cause: "Typically gap filling, nutrient deficiency or weed pressure.",
+      action: "Highlight weak plots on the map and schedule FO visits.",
+      plotCount: weakScore.length,
+    });
+  }
+
   if (harvestSoon.length) {
     alerts.push({
       id: "scope-harvest",
-      level: "warning",
+      level: "info",
       category: "Harvest",
-      title: `${harvestSoon.length} plot${harvestSoon.length === 1 ? "" : "s"} to harvest within 15 days`,
+      title: `${harvestSoon.length} plot${harvestSoon.length === 1 ? "" : "s"} with harvest within 15 days`,
       detail: harvestSoon.slice(0, 5).map((p) => p.plotLabel).join(", ") + (harvestSoon.length > 5 ? "…" : ""),
+      cause: "Maturity window from satellite days-to-harvest.",
+      action: "Confirm labour, crates and buyer slots.",
+      plotCount: harvestSoon.length,
     });
   }
+
   if (lowBrixNearHarvest.length) {
     alerts.push({
       id: "scope-low-brix",
       level: "warning",
       category: "Harvest",
-      title: `${lowBrixNearHarvest.length} near-harvest plot${lowBrixNearHarvest.length === 1 ? "" : "s"} below 16° Brix`,
+      title: `${lowBrixNearHarvest.length} near-harvest plot${lowBrixNearHarvest.length === 1 ? "" : "s"} below 16° sugar`,
       detail: lowBrixNearHarvest.slice(0, 5).map((p) => p.plotLabel).join(", "),
+      cause: "Berry ripening behind schedule for the remaining days.",
+      action: "Delay harvest where sugar is still climbing.",
+      plotCount: lowBrixNearHarvest.length,
     });
   }
+
   if (noAgro.length) {
     alerts.push({
       id: "scope-no-agro",
       level: "info",
       category: "Data",
-      title: `${noAgro.length} of ${plots.length} plots without satellite statistics`,
-      detail: "These plots have no agroStats row (boundary missing or not yet processed).",
+      title: `${noAgro.length} of ${plots.length} plots without yield statistics`,
+      detail: "These plots have no satellite yield row yet (boundary missing or still processing).",
+      cause: "Mapping or processing gap.",
+      plotCount: noAgro.length,
     });
   }
+
   if (noFo.length) {
     alerts.push({
       id: "scope-no-fo",
@@ -204,7 +270,10 @@ export function buildScopeAlerts(plots: OwnerPlotRecord[]): OwnerAlert[] {
       category: "Data",
       title: `${noFo.length} plot${noFo.length === 1 ? "" : "s"} without a field officer`,
       detail: "Assign a field officer so these plots get inspections.",
+      cause: "Team assignment incomplete.",
+      plotCount: noFo.length,
     });
   }
-  return alerts;
+
+  return alerts.sort((a, b) => ALERT_LEVEL_ORDER[a.level] - ALERT_LEVEL_ORDER[b.level]);
 }

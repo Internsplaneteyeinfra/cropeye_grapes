@@ -60,11 +60,24 @@ const OwnerPruningOverview: React.FC<Props> = ({ overview, scopeLabel }) => {
           </div>
           <div className="h-[220px]">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={months} margin={{ top: 4, right: 8, left: -18, bottom: 0 }} barCategoryGap="20%">
+              <BarChart data={months} margin={{ top: 4, right: 8, left: -18, bottom: 8 }} barCategoryGap="20%">
                 <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
-                <XAxis dataKey="label" tick={{ fontSize: 11 }} minTickGap={8} />
+                <XAxis
+                  dataKey="axisLabel"
+                  tick={{ fontSize: 10 }}
+                  minTickGap={4}
+                  interval="preserveStartEnd"
+                  height={42}
+                />
                 <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
-                <Tooltip formatter={(v: number, name: string) => [plural(v, "farmer"), name]} />
+                <Tooltip
+                  labelFormatter={(_, payload) => {
+                    const row = payload?.[0]?.payload as { label?: string; farmers?: number } | undefined;
+                    if (!row?.label) return "";
+                    return `${row.label} · ${plural(row.farmers ?? 0, "farmer")}`;
+                  }}
+                  formatter={(v: number, name: string) => [plural(v, "farmer"), name]}
+                />
                 <Legend wrapperStyle={{ fontSize: 12 }} />
                 <Bar dataKey="foundation" name="Foundation pruning" fill={FOUNDATION_COLOR} radius={[4, 4, 0, 0]} />
                 <Bar dataKey="fruit" name="Fruit pruning" fill={FRUIT_COLOR} radius={[4, 4, 0, 0]} />

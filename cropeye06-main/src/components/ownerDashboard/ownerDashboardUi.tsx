@@ -262,7 +262,9 @@ export const Stat: React.FC<{ label: string; value: string; accent?: string }> =
   accent = "text-slate-900",
 }) => (
   <div className={`${OD_TILE} min-w-0 px-3 py-2.5`}>
-    <p className="truncate text-[11px] uppercase tracking-wide text-[#5b7468]">{label}</p>
-    <p className={`truncate text-sm font-semibold tabular-nums ${accent}`}>{value}</p>
+    <p className="whitespace-normal break-words text-[11px] uppercase leading-snug tracking-wide text-[#5b7468]">
+      {label}
+    </p>
+    <p className={`mt-0.5 truncate text-sm font-semibold tabular-nums ${accent}`}>{value}</p>
   </div>
 );

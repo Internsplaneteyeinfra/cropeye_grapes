@@ -183,12 +183,12 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
     (grapesSummaryAvg.loading && grapesSummaryAvg.data == null);
   // Default map layer = Growth (analyze_Growth NDVI tiles), zoomed to farm cluster.
   const [colorMode, setColorMode] = useState<MapColorMode>("growth");
-  // Show NDVI (Growth) only by default — other indices stay hidden until toggled.
+  // NDRE (leaf chlorophyll) first, then NDVI; others off until toggled.
   const [visibleIndexLines, setVisibleIndexLines] = useState({
+    moisture: true,
     growth: true,
     stress: false,
     water: false,
-    moisture: false,
   });
   const [storageDistanceOpen, setStorageDistanceOpen] = useState(false);
   const [certificationTimelineOpen, setCertificationTimelineOpen] = useState(false);
@@ -366,10 +366,11 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
   );
 
   const yieldBreakdown = useMemo(() => {
-    const groups =
-      district === ALL
-        ? groupPlots(filtered, (p) => p.district)
-        : groupPlots(filtered, (p) => p.taluka || p.village || p.district);
+    // Per-village avg yield across all farmers in the current scope.
+    const groups = groupPlots(
+      filtered,
+      (p) => p.village || p.taluka || p.district || "Village not set",
+    );
     return groups
       .filter((g) => g.summary.avgYield != null)
       .sort((a, b) => (b.summary.avgYield ?? 0) - (a.summary.avgYield ?? 0))
@@ -378,8 +379,9 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
         name: g.label,
         yield: Number((g.summary.avgYield ?? 0).toFixed(2)),
         production: Number((g.summary.estProductionT ?? 0).toFixed(1)),
+        farmers: new Set(g.plots.map((p) => plotFarmerKey(p))).size,
       }));
-  }, [filtered, district]);
+  }, [filtered]);
 
   const brixHistogram = useMemo(() => {
     const values = filtered
@@ -390,6 +392,18 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
       plots: values.filter((v) => v >= bin.min && v < bin.max).length,
     }));
   }, [filtered]);
+
+  /** Shared Y domain + even ticks so both yield charts use the same visual scale. */
+  const yieldQualityAxis = useMemo(() => {
+    const yieldMax = Math.max(0, ...yieldBreakdown.map((d) => d.yield));
+    const plotsMax = Math.max(0, ...brixHistogram.map((d) => d.plots));
+    const raw = Math.max(yieldMax, plotsMax, 1);
+    const step = raw <= 8 ? 2 : raw <= 16 ? 4 : raw <= 40 ? 5 : 10;
+    const max = Math.max(step * 2, Math.ceil(raw / step) * step);
+    const ticks: number[] = [];
+    for (let t = 0; t <= max; t += step) ticks.push(t);
+    return { max, ticks };
+  }, [yieldBreakdown, brixHistogram]);
 
   const topPlots = useMemo(
     () =>
@@ -1231,7 +1245,7 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
               ) : undefined
             }
           />
-          <div className="relative h-[520px] min-h-[420px] w-full flex-1 lg:h-[560px]">
+          <div className="relative h-[560px] min-h-[440px] w-full flex-1 lg:h-[600px]">
             {filtered.length === 0 && loading ? (
               <EmptyState loading message="Loading plot boundaries…" />
             ) : (
@@ -1239,12 +1253,14 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
                 plots={filtered}
                 selectedKey={selectedKey}
                 onSelect={(key) => {
-                  setSelectedKey(key);
+                  setSelectedKey(key || null);
                 }}
                 colorMode={colorMode}
                 onColorModeChange={setColorMode}
                 stages={seasonStages.stages}
                 stagesFailed={seasonStages.failed}
+                issues={scopeAlerts}
+                scopeLabel={scopeLabel}
               />
             )}
           </div>
@@ -1385,11 +1401,6 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
                   </div>
                 </div>
                 <ul className="w-full space-y-1.5 text-sm sm:w-1/2">
-                  {cropChart.source === "summary" && (
-                    <li className="text-[11px] leading-snug text-slate-400">
-                      From GET /grapes/summary growth_stage_summary.
-                    </li>
-                  )}
                   {cropChart.source === "stage" && (
                     <li className="text-[11px] leading-snug text-slate-400">
                       Crop status is not reported by the backend yet, so plots are grouped by current crop stage.
@@ -1475,14 +1486,18 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
                                         [key]: !current[key as keyof typeof current],
                                       }))
                                     }
-                                    className={`inline-flex items-center gap-1.5 rounded px-1 py-0.5 transition-opacity hover:opacity-70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
-                                       visible ? "" : "opacity-40 line-through"
+                                    className={`inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 transition hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                                      visible ? "bg-white/80" : "opacity-45"
                                     }`}
                                     style={{ color: String(item.color ?? "#475569") }}
                                   >
                                     <span
-                                      className="h-0.5 w-3"
-                                      style={{ backgroundColor: String(item.color ?? "#475569") }}
+                                      className="h-0.5 w-3 rounded-full"
+                                      style={{
+                                        backgroundColor: visible
+                                          ? String(item.color ?? "#475569")
+                                          : "#cbd5e1",
+                                      }}
                                       aria-hidden="true"
                                     />
                                     {item.value}
@@ -1492,10 +1507,10 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
                             </div>
                           )}
                         />
+                        <Line dataKey="moisture" name="NDRE (leaf chlorophyll / nitrogen)" stroke="#0d9488" strokeWidth={2} dot={false} connectNulls hide={!visibleIndexLines.moisture} />
                         <Line dataKey="growth" name="NDVI (growth)" stroke="#16a34a" strokeWidth={2} dot={false} connectNulls hide={!visibleIndexLines.growth} />
-                        <Line dataKey="stress" name="NDMI (soil moisture)" stroke="#0284c7" strokeWidth={2} dot={false} connectNulls hide={!visibleIndexLines.stress} />
+                        <Line dataKey="stress" name="NDMI (leaf moisture)" stroke="#0284c7" strokeWidth={2} dot={false} connectNulls hide={!visibleIndexLines.stress} />
                         <Line dataKey="water" name="NDWI (water)" stroke="#0891b2" strokeWidth={2} dot={false} connectNulls hide={!visibleIndexLines.water} />
-                        <Line dataKey="moisture" name="NDRE (leaf quality)" stroke="#0d9488" strokeWidth={1.5} dot={false} connectNulls hide={!visibleIndexLines.moisture} />
                       </LineChart>
                     </ResponsiveContainer>
                   </div>
@@ -1529,15 +1544,27 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
           <div className="grid grid-cols-1 gap-5 xl:grid-cols-3">
             <div>
               <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
-                Avg yield by {district === ALL ? "district" : "taluka"} (T/acre)
+                Avg yield by village (T/acre)
               </p>
               <div className="h-[240px]">
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={yieldBreakdown} margin={{ top: 4, right: 8, left: -18, bottom: 0 }}>
+                  <BarChart data={yieldBreakdown} margin={{ top: 8, right: 8, left: 0, bottom: 8 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
-                    <XAxis dataKey="name" tick={{ fontSize: 10 }} interval={0} angle={-20} textAnchor="end" height={50} />
-                    <YAxis tick={{ fontSize: 11 }} />
-                    <Tooltip />
+                    <XAxis dataKey="name" tick={{ fontSize: 10 }} interval={0} angle={-20} textAnchor="end" height={52} />
+                    <YAxis
+                      width={32}
+                      tick={{ fontSize: 11 }}
+                      domain={[0, yieldQualityAxis.max]}
+                      ticks={yieldQualityAxis.ticks}
+                      allowDecimals={false}
+                    />
+                    <Tooltip
+                      formatter={(v: number, name: string) => [v, name]}
+                      labelFormatter={(label, payload) => {
+                        const farmers = (payload?.[0]?.payload as { farmers?: number } | undefined)?.farmers;
+                        return farmers != null ? `${label} · ${farmers} farmer${farmers === 1 ? "" : "s"}` : String(label);
+                      }}
+                    />
                     <Bar dataKey="yield" name="Yield (T/acre)" fill="#059669" radius={[4, 4, 0, 0]} />
                   </BarChart>
                 </ResponsiveContainer>
@@ -1547,10 +1574,16 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
               <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Brix distribution (plots)</p>
               <div className="h-[240px]">
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={brixHistogram} margin={{ top: 4, right: 8, left: -18, bottom: 0 }}>
+                  <BarChart data={brixHistogram} margin={{ top: 8, right: 8, left: 0, bottom: 8 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
-                    <XAxis dataKey="name" tick={{ fontSize: 11 }} />
-                    <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
+                    <XAxis dataKey="name" tick={{ fontSize: 10 }} interval={0} angle={-20} textAnchor="end" height={52} />
+                    <YAxis
+                      width={32}
+                      allowDecimals={false}
+                      tick={{ fontSize: 11 }}
+                      domain={[0, yieldQualityAxis.max]}
+                      ticks={yieldQualityAxis.ticks}
+                    />
                     <Tooltip />
                     <Bar dataKey="plots" name="Plots" fill="#8b5cf6" radius={[4, 4, 0, 0]} />
                   </BarChart>
@@ -1574,14 +1607,13 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
                         <span className="mr-2 text-xs text-slate-400">{i + 1}</span>
                         <span className="truncate text-sm font-medium text-slate-900">{p.plotLabel}</span>
                         <span className="block truncate text-xs text-slate-500">
-                          {p.farmerName} · {p.district}
+                          {p.farmerName} · {p.village || p.taluka || p.district}
                         </span>
                       </span>
                       <span className="shrink-0 text-right">
                         <span className="block text-sm font-semibold tabular-nums text-emerald-700">
                           {fmt(p.agro?.yieldTPerAcre, 2)} T/ac
                         </span>
-                        <span className="block text-xs tabular-nums text-slate-500">Brix {fmt(p.agro?.brix, 1)}°</span>
                       </span>
                     </button>
                   </li>
@@ -1776,8 +1808,7 @@ const OwnerIntelligenceDashboard: React.FC<Props> = ({ onMenuClick }) => {
           loading={loading}
           agroLoading={agroLoading}
           health={scopeHealth.health}
-          stages={seasonStages.stages}
-          stagesFailed={seasonStages.failed}
+          indicesByPlotKey={scopeHealth.indicesByPlotKey}
         />
       </Card>
 

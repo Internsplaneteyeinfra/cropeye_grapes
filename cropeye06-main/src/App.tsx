@@ -428,10 +428,6 @@ const App: React.FC<AppProps> = ({ userRole, onLogout }) => {
                 (userRole === "owner" || userRole === "admin") &&
                 currentView === View.Home
               }
-              showFirmLogo={
-                (userRole === "owner" || userRole === "admin") &&
-                currentView === View.Home
-              }
             />
           </div>
           {userRole === "farmer" ? <FarmerInfoBar /> : null}
